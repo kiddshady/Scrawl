@@ -869,20 +869,23 @@ input  { font: inherit; color: inherit; }
   background: transparent;
   cursor: default;
   position: relative;
-  transition: background var(--sc-t) var(--sc-ease), opacity var(--sc-t) var(--sc-ease);
+  transition: background var(--sc-t) var(--sc-ease), opacity var(--sc-t) var(--sc-ease),
+              transform var(--sc-t) var(--sc-ease);
 }
 .sc-layer:hover { background: var(--sc-s2); }
 .sc-layer.on { background: var(--sc-s3); }
-.sc-layer.on::after {
+.sc-layer::after {
   /* la capa activa se marca con una barra en el borde, que crece desde el centro */
   content: '';
   position: absolute;
   left: 0; top: 50%;
-  width: 2px; height: 22px;
+  width: 2px; height: 0;
   border-radius: 0 2px 2px 0;
   background: var(--sc-ac);
   transform: translateY(-50%);
+  transition: height var(--sc-t) var(--sc-ease);
 }
+.sc-layer.on::after { height: 22px; }
 .sc-layer.hidden { opacity: .42; }
 /* entrada de una capa nueva: crece y aparece, no salta al DOM */
 .sc-layer.entering { animation: sc-layer-in var(--sc-t-slow) var(--sc-ease); }

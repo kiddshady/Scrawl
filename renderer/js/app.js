@@ -87,6 +87,8 @@ const toolSettings = Object.fromEntries(
 );
 
 let tool = 'brush';
+// el ultimo pincel que pinta: es el que usa la recta y el que muestra su panel
+let lineBrush = 'brush';
 let color = '#e8e8e8';
 
 let stroke = null;             // trazo en curso
@@ -186,10 +188,11 @@ function effectiveTool(mods = {}) {
 
 function isPaintTool(t) { return t in brushes || t === 'line'; }
 
-/* La herramienta 'line' usa el pincel actual: una linea recta con el lapiz sale
- * de lapiz y con el marcador sale de marcador. */
+/* La herramienta 'line' usa el ultimo pincel: una linea recta con el lapiz sale
+ * de lapiz y con el marcador sale de marcador. La goma no cuenta: quien viene de
+ * borrar y elige la recta quiere dibujar. */
 function brushFor(t) {
-  if (t === 'line') return brushes[tool in brushes ? tool : 'brush'];
+  if (t === 'line') return brushes[lineBrush];
   return brushes[t] || brushes.brush;
 }
 
@@ -198,13 +201,14 @@ function setTool(next, { silent = false } = {}) {
   if (!(next in brushes) && !['line', 'fill', 'picker', 'select', 'pan'].includes(next)) return;
   if (tool === 'select' && next !== 'select') clearSelection({ silent: true });
   tool = next;
+  if (next in brushes && next !== 'eraser') lineBrush = next;
   for (const b of document.querySelectorAll('[data-tool]')) {
     b.classList.toggle('on', b.dataset.tool === next);
   }
   /* El panel se llena con el pincel de la herramienta o, si no pinta trazos, con
    * sus ajustes propios. Cuando no tiene ninguno (cuentagotas, mano) se deja lo
    * que habia: sigue siendo el pincel al que se va a volver. */
-  const settings = brushes[next] || toolSettings[next];
+  const settings = next === 'line' ? brushFor('line') : brushes[next] || toolSettings[next];
   if (settings) brushPanel.setBrush(settings);
   updateCanvasCursor();
   /* Cambiar de herramienta con el puntero quieto tambien tiene que retirar o
@@ -502,6 +506,11 @@ function endStroke() {
   layersPanel.refreshThumbs();
 }
 
+/* Una accion que cambia capas o historial con la punta apoyada cierra antes el
+ * trazo: si no, terminaba escrito en una capa que ya no estaba, sin forma de
+ * recuperarlo. */
+function settleStroke() { if (stroke) endStroke(); }
+
 // ── herramientas puntuales ──────────────────────────────────────────────────
 
 function pickColorAt(docPt) {
@@ -639,6 +648,7 @@ async function cutSelection() {
 function deleteSelection() { eraseSelected('delete selection'); }
 
 function clearLayer() {
+  settleStroke();
   commitPlacement();
   const layer = doc.active;
   if (!layer) return;
@@ -660,6 +670,7 @@ function clearLayer() {
  * guardan referencias a los objetos Layer y no sus pixeles, deshacer un borrado
  * de capa devuelve el canvas intacto y sin costo de memoria. */
 function structural(label, fn) {
+  settleStroke();
   commitPlacement();
   const before = docState(doc);
   const result = fn();
@@ -699,6 +710,7 @@ function deleteLayer() {
 }
 
 function mergeDown() {
+  settleStroke();
   commitPlacement();
   if (doc.activeIndex <= 0) { toast('Nothing below to merge into', 'merge'); return; }
   const i = doc.activeIndex;
@@ -766,6 +778,8 @@ function updatePressureMeter(pt) {
 
 function updateZoomLabel() {
   q('sc-zoom-val').textContent = `${Math.round(view.scale * 100)}%`;
+  // el anillo mide el pincel en pantalla: cambia con el zoom aunque la mano no se mueva
+  if (!stroke) updateBrushCursor();
 }
 
 /* El tamano del lienzo en la barra de estado. Cuando el documento tiene medida
@@ -985,6 +999,7 @@ async function loadDoc(json, path) {
 function adoptDoc(next, path = null) {
   /* El documento se va entero: una imagen a medio acomodar sobre el anterior no
    * tiene donde aterrizar. */
+  settleStroke();
   docGen++;
   endPlacement();
   clearSelection({ silent: true });
@@ -1335,7 +1350,7 @@ async function pasteImage() {
 
 async function importImage() {
   const res = await window.scrawl.file.openImage();
-  if (!res.ok) return;
+  if (!res.ok) { fileFailed('Could not import', res); return; }
   const blob = new Blob([new Uint8Array(res.data)]);
   await placeImage(URL.createObjectURL(blob), baseName(res.path));
 }
@@ -1351,6 +1366,7 @@ function undo() {
   /* Con una imagen todavia acomodandose, el ultimo paso no esta en la pila: es
    * ella. Deshacer ahi es descartarla. */
   if (placing) { cancelPlacement(); return; }
+  settleStroke();
   if (!history.canUndo) return;
   const size = { w: doc.width, h: doc.height, dpi: doc.dpi, paper: doc.paper };
   history.undo();
@@ -1358,6 +1374,7 @@ function undo() {
 }
 
 function redo() {
+  settleStroke();
   if (!history.canRedo) return;
   const size = { w: doc.width, h: doc.height, dpi: doc.dpi, paper: doc.paper };
   history.redo();
@@ -1551,8 +1568,8 @@ function onKeyDown(e) {
 
   // corchetes: el gesto universal para cambiar el tamano del pincel sin mirar
   if (k === '[' || k === ']') {
-    const brush = brushes[tool];
-    if (!brush) return;
+    if (!isPaintTool(tool)) return;
+    const brush = brushFor(tool);
     const dir = k === ']' ? 1 : -1;
     // paso proporcional: 1px cuando el pincel es fino, mas cuando es grueso
     const step = Math.max(1, Math.round(brush.size * 0.12));
@@ -1599,8 +1616,8 @@ let hoverPt = null;
 function updateBrushCursor() {
   if (!hoverPt) return;
   const t = effectiveTool();
-  const brush = brushes[t];
-  if (placing || !brush || t === 'pan' || t === 'picker' || t === 'fill') {
+  const brush = isPaintTool(t) ? brushFor(t) : null;
+  if (placing || !brush) {
     view.cursor = null;
   } else {
     view.cursor = { x: hoverPt.x, y: hoverPt.y, r: (brush.size / 2) * view.scale };
@@ -1906,8 +1923,8 @@ const input = new StrokeInput(canvas, {
   wheel: (e, x, y) => {
     if (e.altKey) {
       // alt + rueda: tamano del pincel, sin soltar el lapiz del lienzo
-      const brush = brushes[tool];
-      if (!brush) return;
+      if (!isPaintTool(tool)) return;
+      const brush = brushFor(tool);
       const step = Math.max(1, Math.round(brush.size * 0.1));
       brush.size = Math.max(1, Math.min(400, brush.size + (e.deltaY > 0 ? -step : step)));
       brushPanel.syncField('size');

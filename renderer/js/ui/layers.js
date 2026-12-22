@@ -168,6 +168,7 @@ export function initLayers({ host, doc, callbacks }) {
   function endDrag(e) {
     if (!drag) return;
     const { node, visualFrom, visualTo, moved } = drag;
+    const dropY = node.getBoundingClientRect().top;
     try { node.releasePointerCapture(e.pointerId); } catch { /* ya liberado */ }
     node.removeEventListener('pointermove', onDragMove);
     node.removeEventListener('pointerup', endDrag);
@@ -182,13 +183,25 @@ export function initLayers({ host, doc, callbacks }) {
     }
     drag = null;
 
-    if (!moved || visualFrom === visualTo) return;
+    // cancelado por el sistema: nadie la solto ahi
+    if (!moved || visualFrom === visualTo || e.type === 'pointercancel') return;
 
     // de indices visuales (invertidos) a indices del array
     const n = doc.layers.length;
     const from = n - 1 - visualFrom;
     const to = n - 1 - visualTo;
     callbacks.onReorder?.(from, to);
+
+    // la lista se rehizo: la capa viaja desde donde la solto la mano hasta su lugar
+    const landed = rows[visualTo]?.node;
+    if (!landed) return;
+    const gap = dropY - landed.getBoundingClientRect().top;
+    if (Math.abs(gap) > 1) {
+      landed.animate(
+        [{ transform: `translateY(${gap}px)` }, { transform: 'none' }],
+        { duration: 200, easing: 'cubic-bezier(.22, 1, .36, 1)' },
+      );
+    }
   }
 
   // ── miniaturas ────────────────────────────────────────────────────────────

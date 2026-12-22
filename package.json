@@ -13,6 +13,7 @@
     "smoke:selection": "node build/smoke-selection.js",
     "smoke:focus": "node build/smoke-focus.js",
     "smoke:guard": "node build/smoke-guard.js",
+    "smoke:tools": "node build/smoke-tools.js",
     "shot": "electron . --ui-shot=.shots/ui.png:demo",
     "shot:puck": "electron . --ui-shot=.shots/puck.png:puck",
     "shot:selection": "electron . --ui-shot=.shots/selection.png:selection",

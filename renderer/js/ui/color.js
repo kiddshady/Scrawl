@@ -48,6 +48,7 @@ export function initColor({ canvas, chip, hexInput, swatchHost, onChange }) {
   let h = 0, s = 0, v = 0.91;      // arranca en un gris claro neutro
   let previous = '#e8e8e8';
   let dragging = null;             // 'ring' | 'square'
+  let dragFrom = null;             // color que habia al agarrar la rueda
   const recents = [];
 
   const ctx = canvas.getContext('2d');
@@ -161,6 +162,10 @@ export function initColor({ canvas, chip, hexInput, swatchHost, onChange }) {
     return true;
   }
 
+  /* El color que se deja, para poder volver con X. Si no cambio nada no se anota:
+   * si no, repetir el mismo color dejaria 'anterior' igual al actual. */
+  function leaving(before) { if (before !== hex()) previous = before; }
+
   // ── interaccion ───────────────────────────────────────────────────────────
 
   function local(e) {
@@ -183,6 +188,7 @@ export function initColor({ canvas, chip, hexInput, swatchHost, onChange }) {
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
+    dragFrom = hex();
     const pt = local(e);
     const d = Math.hypot(pt.x - cx, pt.y - cy);
     if (d > R * (1 - RING) - 3) { dragging = 'ring'; pickRing(pt); }
@@ -199,6 +205,7 @@ export function initColor({ canvas, chip, hexInput, swatchHost, onChange }) {
   const release = (e) => {
     if (!dragging) return;
     dragging = null;
+    leaving(dragFrom);
     try { canvas.releasePointerCapture(e.pointerId); } catch { /* ya liberado */ }
     remember(hex());
   };
@@ -207,8 +214,9 @@ export function initColor({ canvas, chip, hexInput, swatchHost, onChange }) {
 
   if (hexInput) {
     const commit = () => {
+      const before = hex();
       if (!setHex(hexInput.value)) hexInput.value = hex();
-      else remember(hex());
+      else { leaving(before); remember(hex()); }
     };
     hexInput.addEventListener('change', commit);
     hexInput.addEventListener('keydown', (e) => {
@@ -233,7 +241,7 @@ export function initColor({ canvas, chip, hexInput, swatchHost, onChange }) {
       b.className = 'sc-swatch';
       b.style.background = c;
       b.setAttribute('data-tip', c);
-      b.addEventListener('click', () => { previous = hex(); setHex(c); remember(c); });
+      b.addEventListener('click', () => { const was = hex(); setHex(c); leaving(was); remember(c); });
       swatchHost.append(b);
     }
   }
@@ -256,9 +264,9 @@ export function initColor({ canvas, chip, hexInput, swatchHost, onChange }) {
 
   return {
     get hex() { return hex(); },
-    set(value) { previous = hex(); setHex(value); },
+    set(value) { const was = hex(); setHex(value); leaving(was); },
     setSilent(value) { setHex(value, false); },
-    pick(value) { previous = hex(); setHex(value); remember(value); },
+    pick(value) { const was = hex(); setHex(value); leaving(was); remember(value); },
     swap() {
       const now = hex();
       setHex(previous);

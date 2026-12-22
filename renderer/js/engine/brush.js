@@ -274,11 +274,13 @@ export class Painter {
       c.lineTo(b.x - nx * r1, b.y - ny * r1);
       c.lineTo(a.x - nx * r0, a.y - ny * r0);
       c.closePath();
-      // las puntas redondas, en el MISMO path: un solo fill = una sola cobertura
+      /* las puntas redondas, en el MISMO path: un solo fill = una sola cobertura.
+       * Giran para el mismo lado que el cuadrilatero (el 'true'): al reves, donde
+       * se pisan se anulan, y una recta quedaba hueca en las dos puntas. */
       c.moveTo(a.x + r0, a.y);
-      c.arc(a.x, a.y, r0, 0, Math.PI * 2);
+      c.arc(a.x, a.y, r0, 0, Math.PI * 2, true);
       c.moveTo(b.x + r1, b.y);
-      c.arc(b.x, b.y, r1, 0, Math.PI * 2);
+      c.arc(b.x, b.y, r1, 0, Math.PI * 2, true);
     }
 
     c.fill();
@@ -331,9 +333,11 @@ export class Painter {
     this.#grow(x - r, y - r, x + r, y + r);
   }
 
-  // generador congruencial propio: barato y determinista
+  /* generador congruencial propio: barato y determinista. Con imul y no con '*':
+   * el producto no entra en un double y, redondeado, la dispersion se repetia
+   * cada diez mil numeros. */
   #rand() {
-    this.seed = (this.seed * 1103515245 + 12345) & 0x7fffffff;
+    this.seed = (Math.imul(this.seed, 1103515245) + 12345) & 0x7fffffff;
     return this.seed / 0x7fffffff;
   }
 

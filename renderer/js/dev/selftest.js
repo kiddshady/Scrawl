@@ -121,6 +121,23 @@ function testWetNoBuildup() {
 
 // ── 3. presion ──────────────────────────────────────────────────────────────
 
+/* La banda dura rellena sin huecos: las puntas redondas y el cuadrilatero se pisan,
+ * y con el giro cruzado esa zona quedaba transparente. */
+function testHardLineSolid() {
+  const p = new Painter(new ScrawlDoc(200, 200));
+  for (const [x, y] of [[160, 100], [40, 100], [100, 160], [100, 40], [150, 150], [50, 60]]) {
+    p.begin({ ...makeBrush('pencil'), size: 20, flowPressure: 0 }, '#000000');
+    const a = { x: 100, y: 100, p: 1 }, b = { x, y, p: 0.6 };
+    p.segment(a, b);
+    let min = 255;
+    for (let i = 0; i <= 40; i++) {
+      const d = p.ctx.getImageData(Math.round(a.x + (b.x - a.x) * i / 40), Math.round(a.y + (b.y - a.y) * i / 40), 1, 1).data;
+      min = Math.min(min, d[3]);
+    }
+    ok(`una recta hacia ${x},${y} sale llena de punta a punta`, min === 255, `alfa minimo ${min}`);
+  }
+}
+
 function testPressure() {
   const doc = new ScrawlDoc(100, 100);
   const painter = new Painter(doc);
@@ -762,6 +779,7 @@ async function run() {
   const suites = [
     ['undo / redo', testUndoRedo],
     ['capa wet', testWetNoBuildup],
+    ['recta llena', testHardLineSolid],
     ['presion', testPressure],
     ['region == completo', testRegionEqualsFull],
     ['borrador', testEraser],
