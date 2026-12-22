@@ -68,7 +68,12 @@ export function initLayers({ host, doc, callbacks }) {
     node.append(eye, thumbWrap, meta);
 
     // doble click en el nombre: renombrar en el lugar
-    name.addEventListener('dblclick', (e) => {
+    /* Se escucha en la fila y no en el nombre: beginDrag captura el puntero, y con
+     * la captura el doble clic le llega a la fila, este donde este el puntero. */
+    node.addEventListener('dblclick', (e) => {
+      const r = name.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+      if (name.querySelector('input')) return;
       e.stopPropagation();
       startRename(name, layer, index);
     });
@@ -92,7 +97,12 @@ export function initLayers({ host, doc, callbacks }) {
     nameNode.replaceChildren(input);
     input.focus();
     input.select();
+    /* Una sola vez: sacar el campo del DOM le dispara blur, y ese blur guardaba
+     * el nombre que Escape acababa de descartar. */
+    let done = false;
     const finish = (commit) => {
+      if (done) return;
+      done = true;
       const value = input.value.trim();
       nameNode.textContent = commit && value ? value : layer.name;
       if (commit && value && value !== layer.name) callbacks.onRename?.(index, value);

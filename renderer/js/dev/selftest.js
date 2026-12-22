@@ -339,6 +339,14 @@ function testHistoryBudget() {
   }
   ok('el historial evicta los pasos mas viejos', history.depth <= 120, `depth=${history.depth}`);
   ok('el historial sigue siendo utilizable tras evictar', history.canUndo);
+
+  const d2 = new ScrawlDoc(50, 40);
+  const antes = docState(d2);
+  const quitada = d2.layers[d2.layers.length - 1];
+  const sin = { ...antes, layers: antes.layers.filter((l) => l !== quitada) };
+  ok('borrar una capa le cobra su canvas al historial',
+    layersEntry(d2, antes, sin).bytes === 50 * 40 * 4);
+  ok('agregar una capa no cobra nada', layersEntry(d2, sin, antes).bytes === 0);
 }
 
 // ── 10. pegar una captura sin tocar el lienzo ───────────────────────────────

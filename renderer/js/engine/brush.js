@@ -92,8 +92,8 @@ export const FIELD_SPEC = {
   flow:         { label: 'Flow',           min: .01, max: 1,  step: .01,  fmt: pct },
   hardness:     { label: 'Hardness',       min: 0,  max: 1,   step: .01,  fmt: pct },
   jitter:       { label: 'Scatter',        min: 0,  max: 1,   step: .01,  fmt: pct },
-  sizePressure: { label: 'Pressure → size', min: 0, max: 1,   step: .01,  fmt: pct },
-  flowPressure: { label: 'Pressure → flow', min: 0, max: 1,   step: .01,  fmt: pct },
+  sizePressure: { label: 'Size by pressure', min: 0, max: 1,   step: .01,  fmt: pct },
+  flowPressure: { label: 'Flow by pressure', min: 0, max: 1,   step: .01,  fmt: pct },
   smoothing:    { label: 'Smoothing',      min: 0,  max: .9,  step: .01,  fmt: pct },
   tolerance:    { label: 'Tolerance',      min: 0,  max: 1,   step: .01,  fmt: pct, curve: 1.6 },
 };

@@ -213,6 +213,9 @@ async function sendOpenFile(filePath, target = focusedWin()) {
     target.webContents.send('file:open-external', { json, path: filePath });
   } catch (err) {
     console.error(`[abrir] ${filePath}: ${err.message}`);
+    if (!target.isDestroyed()) {
+      target.webContents.send('file:open-external', { error: err.code || err.message, path: filePath });
+    }
   }
 }
 
@@ -233,10 +236,14 @@ const CASCADE = 40;
 function placeFor(opener) {
   if (!opener || opener.isDestroyed()) {
     const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
+    /* Nunca mas grande que el escritorio: en una 1080p al 125% los 960 de alto no
+     * entran, y centrada igual la barra de titulo quedaba arriba del borde. */
+    const w = Math.min(WIN_W, width);
+    const h = Math.min(WIN_H, height);
     return {
-      x: Math.round(x + (width - WIN_W) / 2),
-      y: Math.round(y + (height - WIN_H) / 2),
-      w: WIN_W, h: WIN_H, maximize: false,
+      x: Math.round(x + (width - w) / 2),
+      y: Math.round(y + (height - h) / 2),
+      w, h, maximize: false,
     };
   }
   const b = opener.getNormalBounds();
@@ -269,8 +276,8 @@ function createWindow({ opener = null, seed = null } = {}) {
     y: -20000,
     width: at.w,
     height: at.h,
-    minWidth: 1100,
-    minHeight: 700,
+    minWidth: Math.min(1100, at.w),
+    minHeight: Math.min(700, at.h),
     backgroundColor: BG,
     show: false,
     // fuerza a Chromium a pintar el primer frame con la ventana oculta, asi el
@@ -286,6 +293,7 @@ function createWindow({ opener = null, seed = null } = {}) {
   });
 
   windows.add(win);
+  let crashes = [];
   win.on('focus', () => { lastFocused = win; });
   win.on('closed', () => {
     windows.delete(win);
@@ -317,7 +325,21 @@ function createWindow({ opener = null, seed = null } = {}) {
   win.on('session-end', () => { quitting = true; });
   /* Sin renderer no hay quien conteste ni nada que guardar: una ventana cuyo
    * proceso se cayo tiene que poder cerrarse, o queda clavada para siempre. */
-  win.webContents.on('render-process-gone', () => dirtyWins.delete(win));
+  win.webContents.on('render-process-gone', (_e, details) => {
+    dirtyWins.delete(win);
+    /* La ventana en blanco no sirve para nada: se vuelve a cargar y se avisa. Si
+     * se cae tres veces en un minuto el problema es otro, y se la deja quieta
+     * para no entrar en un ciclo. */
+    if (SELFTEST || UI_SHOT || quitting || details.reason === 'clean-exit') return;
+    const now = Date.now();
+    crashes = crashes.filter((t) => now - t < 60 * 1000);
+    crashes.push(now);
+    if (crashes.length > 3) return;
+    console.error(`[ventana] se cayo (${details.reason}), se recarga`);
+    setTimeout(() => {
+      if (!win.isDestroyed()) win.loadURL('scrawl://app/index.html?recovered=1');
+    }, 200);
+  });
 
   /* El zoom de PAGINA — el de la interfaz entera, no el del lienzo — arranca en
    * 1 siempre. Chromium lo recuerda por origen entre sesiones, y hasta que se
@@ -542,32 +564,70 @@ ipcMain.on('doc:dirty', (e, on) => {
 /* El renderer hornea los bytes (es el unico que tiene los canvas); el main solo
  * elige ruta y escribe. */
 
-ipcMain.handle('file:export-png', async (e, { data, suggestedName }) => {
+/* Escribe al lado y recien al final reemplaza. Un writeFile directo vacia el
+ * archivo antes de llenarlo: un corte de luz o un disco lleno a mitad de camino
+ * dejaba rota la unica copia del dibujo. El rename se reintenta porque el
+ * antivirus o un indexador suelen tenerlo agarrado un instante. */
+let tmpSeq = 0;
+async function writeSafe(filePath, data) {
+  const tmp = `${filePath}.${process.pid}-${++tmpSeq}.tmp`;
+  try {
+    const fh = await fs.open(tmp, 'wx');
+    try {
+      await fh.writeFile(data);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    for (let i = 0; ; i++) {
+      try { await fs.rename(tmp, filePath); break; } catch (err) {
+        if (i >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+        await new Promise((r) => setTimeout(r, 60 * (i + 1)));
+      }
+    }
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
+
+/* Un handler de archivos no rechaza: contesta { ok: false, error } y el renderer
+ * lo dice. Un rechazo sin atrapar era un guardado fallido que nadie veia. */
+function handleFile(channel, fn) {
+  ipcMain.handle(channel, async (e, args) => {
+    try { return await fn(e, args); } catch (err) {
+      console.error(`[${channel}] ${err.message}`);
+      return { ok: false, error: err.code || err.message };
+    }
+  });
+}
+
+handleFile('file:export-png', async (e, { data, suggestedName }) => {
   const { canceled, filePath } = await dialog.showSaveDialog(senderWin(e), {
     title: 'Export PNG',
     defaultPath: suggestedName || 'scrawl.png',
     filters: [{ name: 'PNG', extensions: ['png'] }],
   });
   if (canceled || !filePath) return { ok: false, canceled: true };
-  await fs.writeFile(filePath, Buffer.from(data));
+  await writeSafe(filePath, Buffer.from(data));
   return { ok: true, path: filePath };
 });
 
 /* El PDF llega ya armado desde el renderer (ver renderer/js/engine/pdf.js): es el
  * unico que tiene los pixeles, y el navegador trae DEFLATE de fabrica. Aca solo se
  * elige la ruta y se escribe, igual que con el PNG. */
-ipcMain.handle('file:export-pdf', async (e, { data, suggestedName }) => {
+handleFile('file:export-pdf', async (e, { data, suggestedName }) => {
   const { canceled, filePath } = await dialog.showSaveDialog(senderWin(e), {
     title: 'Export PDF',
     defaultPath: suggestedName || 'scrawl.pdf',
     filters: [{ name: 'PDF', extensions: ['pdf'] }],
   });
   if (canceled || !filePath) return { ok: false, canceled: true };
-  await fs.writeFile(filePath, Buffer.from(data));
+  await writeSafe(filePath, Buffer.from(data));
   return { ok: true, path: filePath };
 });
 
-ipcMain.handle('file:save-doc', async (e, { json, suggestedName, path: known }) => {
+handleFile('file:save-doc', async (e, { json, suggestedName, path: known }) => {
   let filePath = known || null;
   if (!filePath) {
     const res = await dialog.showSaveDialog(senderWin(e), {
@@ -578,11 +638,11 @@ ipcMain.handle('file:save-doc', async (e, { json, suggestedName, path: known }) 
     if (res.canceled || !res.filePath) return { ok: false, canceled: true };
     filePath = res.filePath;
   }
-  await fs.writeFile(filePath, json, 'utf8');
+  await writeSafe(filePath, json);
   return { ok: true, path: filePath };
 });
 
-ipcMain.handle('file:open-doc', async (e) => {
+handleFile('file:open-doc', async (e) => {
   const { canceled, filePaths } = await dialog.showOpenDialog(senderWin(e), {
     title: 'Open drawing',
     properties: ['openFile'],
@@ -593,7 +653,7 @@ ipcMain.handle('file:open-doc', async (e) => {
   return { ok: true, json, path: filePaths[0] };
 });
 
-ipcMain.handle('file:open-image', async (e) => {
+handleFile('file:open-image', async (e) => {
   const { canceled, filePaths } = await dialog.showOpenDialog(senderWin(e), {
     title: 'Open image',
     properties: ['openFile'],
@@ -786,6 +846,8 @@ function plainNotes(notes) {
     .slice(0, 1500);
 }
 
+const updateBusy = () => updateState.status === 'downloading' || updateState.status === 'ready';
+
 function initUpdates() {
   /* Sin empaquetar no hay version instalada contra la cual comparar, y los modos
    * de verificacion son procesos efimeros que no tienen por que salir a la red. */
@@ -817,14 +879,14 @@ function initUpdates() {
   autoUpdater.on('error', (err) => {
     const message = String((err && err.message) || err);
     console.error(`[update] ${message}`);
-    setUpdateState(updateState.status === 'downloading' ? 'available' : 'idle', {
-      version: updateState.version,
-      notes: updateState.notes,
-      error: message,
+    const { status, version, notes } = updateState;
+    setUpdateState(status === 'downloading' ? 'available' : status, {
+      version, notes, error: message, failed: status === 'downloading',
     });
   });
 
-  const check = () => autoUpdater.checkForUpdates().catch(() => { /* ya lo reporta 'error' */ });
+  // con una bajando o ya lista no hay nada que preguntar: el chequeo la pisaria
+  const check = () => !updateBusy() && autoUpdater.checkForUpdates().catch(() => { /* ya lo reporta 'error' */ });
   setTimeout(check, UPDATE_FIRST);
   setInterval(check, UPDATE_EVERY);
 }
@@ -840,7 +902,7 @@ ipcMain.handle('update:state', () => ({
 ipcMain.handle('update:check', async () => {
   if (!app.isPackaged) return { ok: false, reason: 'dev' };
   try {
-    await autoUpdater.checkForUpdates();
+    if (!updateBusy()) await autoUpdater.checkForUpdates();
     return { ok: true, state: { ...updateState, portable: PORTABLE, current: app.getVersion() } };
   } catch (err) {
     return { ok: false, reason: String((err && err.message) || err) };

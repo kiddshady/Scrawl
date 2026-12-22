@@ -103,6 +103,8 @@ let spaceDown = false;
  * evento del mouse, mantener Alt no cambiaria el cursor hasta mover la mano. */
 let altDown = false;
 let dirtyDoc = false;
+let changeCount = 0;   // cuantos cambios hubo: guardar compara contra el del arranque
+let docGen = 0;        // sube cuando el documento se reemplaza por otro
 let docPath = null;
 let panelsHidden = false;
 
@@ -147,6 +149,7 @@ function invalidate() {
 }
 
 function markDirty(on = true) {
+  if (on) changeCount++;
   if (dirtyDoc === on) return;
   dirtyDoc = on;
   q('sc-docname').classList.toggle('dirty', on);
@@ -514,7 +517,8 @@ function pickColorAt(docPt) {
 
 function doFill(docPt) {
   const layer = doc.active;
-  if (!layer || !layer.visible) return;
+  if (!layer) return;
+  if (!layer.visible) { toast('That layer is hidden — show it to fill', 'fill'); return; }
   const before = snapshotCanvas(layer);
   const rect = floodFill({
     sample: doc.flat,
@@ -525,7 +529,8 @@ function doFill(docPt) {
     tolerance: toolSettings.fill.tolerance,
   });
   if (!rect) { toast('Nothing to fill there', 'fill'); return; }
-  history.push(fullLayerEntry(layer, before, snapshotCanvas(layer), 'fill'));
+  // solo la region pintada: la capa entera eran 70 MB por relleno en una A4
+  history.push(pixelEntry(layer, rect, grab({ ctx: before.getContext('2d') }, rect), grab(layer, rect), 'fill'));
   doc.recompose(rect);
   markDirty(true);
   invalidate();
@@ -815,7 +820,33 @@ function applyCanvasSize({ w, h, dpi, paper, anchor, scale }) {
 
 // ── archivos ────────────────────────────────────────────────────────────────
 
-async function exportPNG() {
+/* Lo que falla se dice. `res.error` es el codigo del sistema; los comunes van en
+ * palabras, porque ENOSPC no le explica nada a nadie. */
+const FILE_ERRORS = {
+  ENOSPC: 'the disk is full',
+  EACCES: 'Windows denied access',
+  EPERM: 'the file is in use or read-only',
+  EBUSY: 'another program is using the file',
+  EROFS: 'that disk is read-only',
+  ENOENT: 'that folder or file is gone',
+};
+
+function fileFailed(what, res) {
+  if (!res?.error) return;   // cancelado, no fallado
+  toast(`${what} — ${FILE_ERRORS[res.error] || res.error}`, 'alert', 5000);
+}
+
+/* Para las acciones de un clic: lo que reviente adentro termina en un aviso y no
+ * en una promesa rechazada que nadie mira. */
+const guarded = (what, fn) => async (...args) => {
+  try { return await fn(...args); } catch (err) {
+    console.error(err);
+    toast(what, 'alert', 5000);
+    return false;
+  }
+};
+
+const exportPNG = guarded('Could not export the PNG', async () => {
   commitPlacement();
   const flat = doc.render();
   const blob = await new Promise((r) => flat.toBlob(r, 'image/png'));
@@ -823,7 +854,8 @@ async function exportPNG() {
   const name = (docPath ? baseName(docPath) : 'scrawl') + '.png';
   const res = await window.scrawl.file.exportPNG(buf, name);
   if (res.ok) toast(`Exported ${baseName(res.path)}`, 'exportImage');
-}
+  else fileFailed('Could not export', res);
+});
 
 /* La pagina del PDF sale del tamano del LIENZO, no de una hoja con margenes: lo
  * que se exporta es el dibujo, a sangre. Cuanto mide ese lienzo en papel lo dice
@@ -834,7 +866,7 @@ async function exportPNG() {
  * El papel se vuelve a medir contra los pixeles en vez de confiar en la etiqueta
  * del documento: si por lo que sea no se corresponden, mejor una pagina del
  * tamano real que una que dice A4 y estira el dibujo para llegar. */
-async function exportPDF() {
+const exportPDF = guarded('Could not export the PDF', async () => {
   commitPlacement();
   const flat = doc.render();
   const px = flat.getContext('2d').getImageData(0, 0, flat.width, flat.height);
@@ -849,10 +881,10 @@ async function exportPDF() {
     toast(paper
       ? `Exported ${baseName(res.path)} · ${paper.name}`
       : `Exported ${baseName(res.path)}`, 'exportPdf');
-  }
-}
+  } else fileFailed('Could not export', res);
+});
 
-async function copyToClipboard() {
+const copyToClipboard = guarded('Could not copy', async () => {
   commitPlacement();
   if (selection) return copySelection();
   const flat = doc.render();
@@ -860,7 +892,7 @@ async function copyToClipboard() {
   const buf = new Uint8Array(await blob.arrayBuffer());
   await window.scrawl.clip.writeImage(buf);
   toast('Copied to clipboard', 'clipboard');
-}
+});
 
 /* Copia SOLO la capa activa, para pegarla en otro dibujo — otra ventana, o este
  * mismo — como capa: al pegar vuelve con su nombre, su opacidad y su blend, y en
@@ -874,7 +906,7 @@ async function copyToClipboard() {
  *
  * Al portapapeles va como imagen normal ademas de con su marca: en cualquier
  * otra app se pega como un PNG con transparencia. */
-async function copyLayer() {
+const copyLayer = guarded('Could not copy the layer', async () => {
   commitPlacement();
   const layer = doc.active;
   if (!layer) return;
@@ -893,35 +925,52 @@ async function copyLayer() {
     docW: doc.width, docH: doc.height,
   });
   toast(`Copied “${layer.name}” · ${b.w}×${b.h}`, 'clipboard');
-}
+});
 
 /* Devuelve si quedo guardado: quien pregunta "guardar antes de cerrar" — o de
  * reiniciar — necesita saber si el dialogo de archivo se cancelo. */
-async function saveDoc(forceDialog = false) {
+let saving = Promise.resolve();
+
+/* De a uno: dos Ctrl+S seguidos no pueden terminar en desorden. */
+function saveDoc(forceDialog = false) {
+  const run = saving.then(() => saveNow(forceDialog));
+  saving = run;
+  return run;
+}
+
+const saveNow = guarded('Could not save the drawing', async (forceDialog) => {
   commitPlacement();
+  const at = changeCount;
+  const gen = docGen;
   const json = JSON.stringify(doc.toJSON());
   const res = await window.scrawl.file.saveDoc(
     json,
     docPath ? baseName(docPath) + '.scrawl' : 'untitled.scrawl',
     forceDialog ? null : docPath,
   );
-  if (!res.ok) return false;
+  if (!res.ok) { fileFailed('Could not save', res); return false; }
+  // en el medio se abrio otro dibujo: este nombre ya no es el suyo
+  if (gen !== docGen) return true;
   docPath = res.path;
   setDocName(res.path);
-  markDirty(false);
   toast(`Saved ${baseName(res.path)}`, 'save');
+  // lo dibujado mientras se escribia no esta en el archivo: sigue sin guardar
+  if (at !== changeCount) return false;
+  markDirty(false);
   return true;
-}
+});
 
 async function openDoc() {
   const res = await window.scrawl.file.openDoc();
-  if (!res.ok) return;
+  if (!res.ok) { fileFailed('Could not open', res); return; }
   await loadDoc(res.json, res.path);
 }
 
 async function loadDoc(json, path) {
   try {
     const loaded = await ScrawlDoc.fromJSON(JSON.parse(json));
+    // se pregunta con el archivo ya leido: si no servia, no habia nada que perder
+    if (!(await closeGuard.mayReplace())) return;
     adoptDoc(loaded, path);
     toast(`Opened ${baseName(path)}`, 'open');
   } catch (err) {
@@ -936,6 +985,7 @@ async function loadDoc(json, path) {
 function adoptDoc(next, path = null) {
   /* El documento se va entero: una imagen a medio acomodar sobre el anterior no
    * tiene donde aterrizar. */
+  docGen++;
   endPlacement();
   clearSelection({ silent: true });
   doc.width = next.width;
@@ -965,7 +1015,8 @@ function adoptDoc(next, path = null) {
 
 /* Hereda la medida del documento anterior, papel incluido: quien se armo una A4
  * para dibujar quiere la siguiente hoja igual, no volver al lienzo de fabrica. */
-function newDoc() {
+async function newDoc() {
+  if (!(await closeGuard.mayReplace())) return;
   const fresh = new ScrawlDoc(doc.width, doc.height, doc.dpi);
   fresh.paper = doc.paper;
   adoptDoc(fresh, null);
@@ -1628,7 +1679,7 @@ const updater = initUpdate({
 });
 
 // cerrar la ventana con cambios sin guardar pregunta primero; necesita lo mismo
-initCloseGuard({
+const closeGuard = initCloseGuard({
   isDirty: () => dirtyDoc,
   docName: () => (docPath ? baseName(docPath) : 'Untitled'),
   save: () => saveDoc(false),
@@ -1723,6 +1774,19 @@ function wireOpacitySlider(sliderEl) {
   };
 
   let pendingBefore = null;
+  let pendingAfter = null;
+  let wheelLayer = null;
+  let wheelTimer = 0;
+
+  const flushWheel = () => {
+    if (!wheelLayer) return;
+    clearTimeout(wheelTimer);
+    wheelLayer = null;   // antes del push: push vuelve a llamar aca
+    history.push(layersEntry(doc, pendingBefore, pendingAfter, 'layer opacity'));
+  };
+  history.beforeStep = flushWheel;
+  // el documento se fue: ese paso ya no tiene donde aplicarse
+  history.beforeClear = () => { clearTimeout(wheelTimer); wheelLayer = null; };
 
   const apply = (v, live) => {
     const layer = doc.active;
@@ -1749,6 +1813,7 @@ function wireOpacitySlider(sliderEl) {
 
   sliderEl.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    flushWheel();
     pendingBefore = docState(doc);
     sliderEl.setPointerCapture(e.pointerId);
     sliderEl.classList.add('drag');
@@ -1769,9 +1834,14 @@ function wireOpacitySlider(sliderEl) {
     e.preventDefault();
     const layer = doc.active;
     if (!layer) return;
-    pendingBefore = docState(doc);
+    // una vuelta de rueda es UN paso de deshacer, no uno por muesca
+    if (wheelLayer !== layer) flushWheel();
+    if (!wheelLayer) { pendingBefore = docState(doc); wheelLayer = layer; }
     apply(layer.opacity + (e.deltaY > 0 ? -0.04 : 0.04), true);
-    apply(layer.opacity, false);
+    pendingAfter = docState(doc);
+    markDirty(true);
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(flushWheel, 350);
   }, { passive: false });
 
   layerOpacity = { set: paint };
@@ -1874,7 +1944,10 @@ setInterval(() => layersPanel.refreshThumbs(), 700);
 
 /* Un .scrawl abierto desde el explorador (doble clic, o arrastrado al icono)
  * entra por aca en vez de por el dialogo de abrir. */
-window.scrawl.file.onOpenFile(({ json, path }) => loadDoc(json, path));
+window.scrawl.file.onOpenFile(({ json, path, error }) => {
+  if (error) fileFailed(`Could not open ${baseName(path)}`, { error });
+  else loadDoc(json, path);
+});
 
 // ── primer arranque ─────────────────────────────────────────────────────────
 
@@ -1890,6 +1963,9 @@ function boot() {
   setTool('brush', { silent: true });
   hint(hintFor('brush'));
   syncTitle();
+  if (params.has('recovered')) {
+    toast('Scrawl had to restart this window — unsaved changes were lost', 'alert', 6000);
+  }
   invalidate();
 
   q('sc-app').classList.add('ready');

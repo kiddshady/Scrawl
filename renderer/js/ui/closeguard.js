@@ -19,48 +19,53 @@
 import { openModal } from './modal.js';
 import { el } from './controls.js';
 
-/* isDirty()   si hay algo que perder
+/* La misma pregunta sirve para lo otro que descarta un dibujo: New, Open y el
+ * doble clic en un .scrawl reemplazan el documento de esta ventana. Para eso esta
+ * mayReplace(), que resuelve true si se puede seguir.
+ *
+ * isDirty()   si hay algo que perder
  * docName()   como se llama el dibujo, para decirlo por su nombre
  * save()      guarda; resuelve true si quedo guardado, false si se cancelo */
 export function initCloseGuard({ isDirty, docName, save }) {
   let dialog = null;   // el modal, mientras este abierto
 
-  function ask() {
+  /* Resuelve true si se puede seguir: no habia nada que perder, se guardo de
+   * verdad, o se eligio descartar. */
+  function ask(consequence) {
     // ya se esta preguntando: un segundo Alt+F4 no abre otro dialogo encima
-    if (dialog) return;
-    // el principal pregunta por lo ultimo que supo; si en el camino se guardo, adelante
-    if (!isDirty()) { window.scrawl.win.confirmClose(); return; }
+    if (dialog) return Promise.resolve(false);
+    if (!isDirty()) return Promise.resolve(true);
 
+    let answer;
+    const answered = new Promise((r) => { answer = r; });
     dialog = openModal({
       title: 'Unsaved changes',
       iconName: 'alert',
       width: 380,
-      onEnter: saveAndClose,
-      onClose: () => { dialog = null; },
+      onEnter: () => dialog?.close('save'),
+      onClose: (reason) => { dialog = null; answer(reason); },
     });
 
     dialog.body.append(
       el('p', 'sc-close__msg', { text: `“${docName()}” has changes that aren’t saved.` }),
       el('p', 'sc-modal__hint sc-modal__hint--block', {
-        text: 'Save keeps everything. Don’t save closes the window and throws the changes away.',
+        text: `Save keeps everything. Don’t save ${consequence}.`,
       }),
     );
 
-    dialog.button('Don’t save', 'danger', (close) => {
-      close('discard');
-      window.scrawl.win.confirmClose();
-    });
+    dialog.button('Don’t save', 'danger', (close) => close('discard'));
     dialog.button('Cancel', 'ghost', (close) => close('cancel'));
-    dialog.button('Save', 'primary', saveAndClose);
+    dialog.button('Save', 'primary', (close) => close('save'));
+
+    return answered.then((reason) => (reason === 'save' ? save() : reason === 'discard'));
   }
 
   /* El modal se cierra ANTES de guardar: el dialogo de archivo es del sistema y
    * flota encima igual, pero si se lo cancela hay que volver a la app sin un
    * velo colgado. Guardado a medias — cancelado — la ventana se queda. */
-  async function saveAndClose() {
-    dialog?.close('save');
-    if (await save()) window.scrawl.win.confirmClose();
-  }
+  window.scrawl.win.onConfirmClose(async () => {
+    if (await ask('closes the window and throws the changes away')) window.scrawl.win.confirmClose();
+  });
 
-  window.scrawl.win.onConfirmClose(ask);
+  return { mayReplace: () => ask('throws them away and replaces the drawing') };
 }

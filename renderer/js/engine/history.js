@@ -21,6 +21,9 @@ export class History {
     this.redoStack = [];
     this.bytes = 0;
     this.onChange = onChange;
+    /* Un gesto que se cierra solo al rato (la rueda sobre la opacidad) tiene que
+     * asentar su paso antes de que entre otro o de deshacer. */
+    this.beforeStep = null;
   }
 
   get canUndo() { return this.undoStack.length > 0; }
@@ -28,6 +31,7 @@ export class History {
   get depth() { return this.undoStack.length; }
 
   push(entry) {
+    this.beforeStep?.();
     this.undoStack.push(entry);
     this.bytes += entry.bytes || 0;
     /* Cualquier accion nueva invalida el redo: la linea de tiempo se bifurco y
@@ -50,6 +54,7 @@ export class History {
   }
 
   undo() {
+    this.beforeStep?.();
     const e = this.undoStack.pop();
     if (!e) return null;
     e.undo();
@@ -59,6 +64,7 @@ export class History {
   }
 
   redo() {
+    this.beforeStep?.();
     const e = this.redoStack.pop();
     if (!e) return null;
     e.redo();
@@ -68,6 +74,7 @@ export class History {
   }
 
   clear() {
+    this.beforeClear?.();
     for (const e of this.undoStack) e.dispose?.();
     for (const e of this.redoStack) e.dispose?.();
     this.undoStack.length = 0;
@@ -167,9 +174,11 @@ export function layersEntry(doc, before, after, label = 'layers') {
   };
   return {
     kind: 'layers', label,
-    // las listas son punteros: el costo real de memoria son los canvas, que
-    // existirian igual estando o no en el historial
-    bytes: 0,
+    /* Las listas son punteros, pero una capa que este paso SACO del documento
+     * sigue viva solo por el historial: su canvas (35 MB en una A4) se cobra. */
+    bytes: before.layers
+      .filter((l) => !after.layers.includes(l))
+      .reduce((n, l) => n + l.canvas.width * l.canvas.height * 4, 0),
     undo: () => snap(before),
     redo: () => snap(after),
   };

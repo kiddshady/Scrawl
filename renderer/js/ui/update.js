@@ -222,6 +222,11 @@ export function initUpdate({ isDirty, save }) {
     else paintDialog();
     // un error de red no se le grita a nadie: la pastilla simplemente no aparece
     if (state.error) console.warn(`[update] ${state.error}`);
+    // una descarga la pidio alguien: si se corta, se dice
+    if (state.failed) {
+      dialog?.close();
+      toast('The download failed — click the update to try again', 'alert', 3600);
+    }
   }
 
   /* Chequeo a pedido, desde el menu. A diferencia del automatico, este SI

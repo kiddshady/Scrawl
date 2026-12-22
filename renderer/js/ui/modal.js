@@ -14,6 +14,7 @@ import { el } from './controls.js';
 import { icon } from './icons.js';
 
 let open = 0;
+const stack = [];     // los abiertos, en orden: el teclado es del de arriba
 
 /* Los atajos globales de la app preguntan por esto: con un dialogo arriba, una
  * 'b' es una letra que alguien esta escribiendo, no el atajo del pincel. */
@@ -48,6 +49,7 @@ export function openModal({ title, iconName = null, width = 360, onEnter = null,
   veil.append(box);
   document.body.append(veil);
   open++;
+  stack.push(box);
 
   // un frame de margen para que la transicion de entrada corra desde el estado
   // inicial en vez de saltar al final
@@ -59,6 +61,7 @@ export function openModal({ title, iconName = null, width = 360, onEnter = null,
     if (closed) return;
     closed = true;
     open--;
+    stack.splice(stack.indexOf(box), 1);
     document.removeEventListener('keydown', onKey, true);
     veil.classList.remove('show');
     /* Se anima la salida y recien despues sale del DOM. El timeout es la red de
@@ -77,6 +80,9 @@ export function openModal({ title, iconName = null, width = 360, onEnter = null,
   }
 
   function onKey(e) {
+    if (stack[stack.length - 1] !== box) return;
+    // con un desplegable abierto, Escape es de el: cierra la lista y no el dialogo
+    if (e.key === 'Escape' && box.querySelector('.sc-select.open')) return;
     if (e.key === 'Escape') {
       e.stopPropagation();
       e.preventDefault();

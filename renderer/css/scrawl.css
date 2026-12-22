@@ -28,9 +28,9 @@
 
   /* texto, en escalera de enfasis */
   --sc-tx:   #e8e8e8;
-  --sc-tx2:  #9b9b9b;
-  --sc-tx3:  #616161;
-  --sc-tx4:  #454545;   /* disabled */
+  --sc-tx2:  #ababab;
+  --sc-tx3:  #8c8c8c;   /* el gris mas bajo que se LEE: 4,5:1 hasta sobre s3 */
+  --sc-tx4:  #454545;   /* disabled y adorno, nunca un dato */
 
   /* el unico acento. marca la herramienta activa, el foco, la accion primaria */
   --sc-ac:      #e0a04a;
@@ -1058,7 +1058,7 @@ input  { font: inherit; color: inherit; }
 .sc-menu__item svg { color: var(--sc-tx3); flex: none; transition: color var(--sc-t-fast) var(--sc-ease); }
 .sc-menu__item:hover svg { color: var(--sc-tx); }
 .sc-menu__item > span { flex: 1; text-align: left; }
-.sc-menu__key { font-family: var(--sc-mono); font-size: 10.5px; color: var(--sc-tx4); }
+.sc-menu__key { font-family: var(--sc-mono); font-size: 10.5px; color: var(--sc-tx3); }
 .sc-menu__rule { height: 1px; background: var(--sc-line); margin: 4px 6px; }
 
 /* ── dialogo modal ────────────────────────────────────────────────────────── */
@@ -1216,7 +1216,7 @@ input  { font: inherit; color: inherit; }
   margin-left: 6px;
   font-family: var(--sc-mono);
   font-size: 10.5px;
-  color: var(--sc-tx4);
+  color: var(--sc-tx3);
 }
 
 /* ── segmentado ───────────────────────────────────────────────────────────── */
