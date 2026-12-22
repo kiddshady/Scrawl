@@ -5,6 +5,8 @@ const {
   shell,
 } = require('electron');
 const { autoUpdater } = require('electron-updater');
+const { ponerBarrera } = require('./firma/barrera.cjs');
+const { APP_ID } = require('./firma/app.cjs');
 const path = require('path');
 const { fileURLToPath } = require('url');
 const fs = require('fs/promises');
@@ -846,6 +848,11 @@ function plainNotes(notes) {
     .slice(0, 1500);
 }
 
+/* Nada se instala sin la firma de Fran (firma/barrera.cjs): el latest.yml de cada
+ * release la trae y la app la comprueba contra el instalador bajado. Una version
+ * que no verifica se dice (`unsigned`) y no se ofrece mas en esta vuelta. */
+let barrera = null;
+
 const updateBusy = () => updateState.status === 'downloading' || updateState.status === 'ready';
 
 function initUpdates() {
@@ -858,7 +865,14 @@ function initUpdates() {
   // sin electron-log: lo que pasa se cuenta por consola y por el estado
   autoUpdater.logger = null;
 
+  barrera = ponerBarrera(autoUpdater, {
+    appId: APP_ID,
+    actual: () => app.getVersion(),
+    alRechazar: (version) => setUpdateState('idle', { unsigned: version }),
+  });
+
   autoUpdater.on('update-available', (info) => {
+    if (!barrera.ofrecible(info)) return;
     setUpdateState('available', { version: info.version, notes: plainNotes(info.releaseNotes) });
   });
   autoUpdater.on('update-not-available', () => setUpdateState('idle'));
@@ -869,7 +883,8 @@ function initUpdates() {
       percent: Math.max(0, Math.min(100, Math.round(p.percent))),
     });
   });
-  autoUpdater.on('update-downloaded', (info) => {
+  autoUpdater.on('update-downloaded', async (info) => {
+    if (!await barrera.bajada(info)) return;
     setUpdateState('ready', { version: info.version, notes: updateState.notes });
   });
 
@@ -918,7 +933,7 @@ ipcMain.on('update:download', () => {
   autoUpdater.downloadUpdate().catch(() => { /* ya lo reporta 'error' */ });
 });
 
-ipcMain.handle('update:install', (e) => {
+ipcMain.handle('update:install', async (e) => {
   /* Sin nada descargado, quitAndInstall cierra la app y no instala nada: seria
    * perder el trabajo a cambio de nada. */
   if (updateState.status !== 'ready') return { ok: false, reason: 'not-ready' };
@@ -929,6 +944,8 @@ ipcMain.handle('update:install', (e) => {
   for (const w of windows) {
     if (w !== me && !w.isDestroyed() && dirtyWins.has(w)) return { ok: false, reason: 'other-dirty' };
   }
+  // antes de aprobar ningun cierre: si no verifica, aca no paso nada
+  if (!await barrera.lista()) return { ok: false, reason: 'unsigned' };
   /* Reiniciar cierra todas las ventanas, y la unica que puede tener trabajo sin
    * guardar es la que pidio — y ya eligio "Restart anyway". Sin esto, su propio
    * guard de cierre frenaria el reinicio con el instalador ya lanzado. */

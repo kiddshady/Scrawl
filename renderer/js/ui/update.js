@@ -57,6 +57,7 @@ export function initUpdate({ isDirty, save }) {
   let dialog = null;        // el modal, mientras este abierto
   let painted = null;       // el estado que el dialogo tiene dibujado
   let fill = null;          // la barra del dialogo, mientras baja
+  let warned = null;        // la version sin firma de la que ya se aviso
 
   // ── pastilla ──────────────────────────────────────────────────────────────
 
@@ -222,6 +223,12 @@ export function initUpdate({ isDirty, save }) {
     else paintDialog();
     // un error de red no se le grita a nadie: la pastilla simplemente no aparece
     if (state.error) console.warn(`[update] ${state.error}`);
+    // una version sin firma valida no se instala, y se dice una vez
+    if (state.unsigned && warned !== state.unsigned) {
+      warned = state.unsigned;
+      dialog?.close();
+      toast(unsignedText(state.unsigned), 'alert', 4800);
+    }
     // una descarga la pidio alguien: si se corta, se dice
     if (state.failed) {
       dialog?.close();
@@ -229,9 +236,12 @@ export function initUpdate({ isDirty, save }) {
     }
   }
 
+  const unsignedText = (version) => `Scrawl ${version} has no valid signature, so it won't be installed`;
+
   /* Chequeo a pedido, desde el menu. A diferencia del automatico, este SI
    * contesta cuando no hay nada: alguien que pregunta espera una respuesta. */
   async function checkNow() {
+    warned = null;   // preguntaron: se contesta aunque ya se haya dicho
     const res = await window.scrawl.update.check();
     if (!res.ok) {
       toast(res.reason === 'dev'
@@ -241,6 +251,7 @@ export function initUpdate({ isDirty, save }) {
     }
     // el estado llega en la respuesta, no se espera al mensaje que viaja aparte
     apply(res.state);
+    if (state.unsigned) return;
     if (state.status === 'idle') {
       toast(state.current ? `Scrawl ${state.current} is up to date` : 'Scrawl is up to date', 'check');
     } else {

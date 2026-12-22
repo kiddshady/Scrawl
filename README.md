@@ -21,7 +21,7 @@ npm start
 | `npm run shot:update` | Captura el aviso de actualización con un estado simulado |
 | `npm run icons` | Regenera `build/icon.png` + `.ico` desde la curva de la marca (necesita ImageMagick) |
 | `npm run build` | Instalador NSIS + portable en `dist/` |
-| `npm run release` | Lo mismo, y lo publica como release de GitHub (necesita `GH_TOKEN`) |
+| `npm run release -- --title "…" --notes notas.md` | Lo mismo, firmado y publicado como release de GitHub (necesita `GH_TOKEN`, el tag subido y la clave) |
 
 ## Atajos
 
@@ -230,23 +230,20 @@ reinicio de sorpresa. Clickeándola aparecen las notas del release y el botón p
 bajarla; una vez bajada se aplica al reiniciar, o sola la próxima vez que cierres
 la app con *Quit Scrawl* (mandarla a la bandeja no cuenta: la app sigue abierta). Con un dibujo sin guardar, el diálogo lo dice y ofrece guardar primero.
 
-Publicar una versión es `npm version <x.y.z>`, empujar el tag, y `npm run release`
-con `GH_TOKEN` en el entorno. Eso sube los dos ejecutables **y el `latest.yml`**,
-que es el archivo que el updater consulta: sin él, las apps instaladas no ven la
-versión nueva por más que el release exista.
+Nada se instala sin firma: cada release lleva en su `latest.yml` una firma hecha con
+la clave de publicación, y la app la comprueba contra el instalador que bajó
+(`firma/`). Si no da, lo borra y lo dice. Salvo `app.cjs`, los archivos de esa
+carpeta son copias de [Rad](https://github.com/kiddshady/Rad) (`tools/firma-suelta`).
 
-Conviene crear el release vacío **antes** de publicar:
+Publicar una versión es `npm version <x.y.z>`, empujar el tag, y
 
 ```bash
-gh release create v0.4.0 --draft --title "Scrawl 0.4.0 — lo que trae"
+npm run release -- --title "lo que trae" --notes notas.md
 ```
 
-No es ceremonia: electron-builder publica un target a la vez y los dos corren a
-crear el release, así que sobre el mismo tag pueden quedar dos — uno con los
-ejecutables y un borrador suelto con el `.blockmap` adentro. Ese blockmap es lo
-que deja bajar solo los pedazos que cambiaron en vez de los 90 MB enteros, así
-que perderlo no rompe la actualización, solo la encarece, y por eso se pierde
-sin que nadie lo note. Con el release ya existente, los dos targets suben ahí.
+con `GH_TOKEN` en el entorno. Compila, firma (pide la contraseña de la clave en la
+terminal), crea el release con los dos ejecutables, el `.blockmap` y el
+`latest.yml`, y lo vuelve a comprobar bajándolo de GitHub.
 
 Dos límites que conviene tener presentes:
 
