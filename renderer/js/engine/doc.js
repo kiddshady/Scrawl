@@ -273,6 +273,18 @@ export class ScrawlDoc {
     f.restore();
   }
 
+  /* Lo que se ve hasta la capa activa inclusive, sin las de arriba. El balde lo
+   * usa para saber si una linea va a quedar encima del relleno o debajo. */
+  throughActive() {
+    if (this.belowDirty) this.#rebuildBelow();
+    const out = makeCanvas(this.width, this.height);
+    const c = out.getContext('2d', { willReadFrequently: true });
+    c.drawImage(this.below, 0, 0);
+    const act = this.active;
+    if (act && act.visible) this.#drawRegion(c, act.canvas, act.opacity, act.blend, this.bounds);
+    return out;
+  }
+
   /* Composicion limpia sobre un canvas nuevo, sin cache ni region: es lo que se
    * exporta a PNG. Con flatten=false respeta la transparencia. */
   render(background = null) {

@@ -531,6 +531,7 @@ function doFill(docPt) {
   const before = snapshotCanvas(layer);
   const rect = floodFill({
     sample: doc.flat,
+    under: doc.throughActive(),
     target: layer,
     x: docPt.x,
     y: docPt.y,

@@ -18,6 +18,7 @@ import {
   canvasEntry, canvasState,
 } from '../engine/history.js';
 import { floodFill } from '../engine/fill.js';
+import { StrokePath } from '../engine/stroke.js';
 import {
   selectionRect, selectionHasPixels, copySelectionPixels, eraseSelectionPixels,
 } from '../engine/selection.js';
@@ -252,6 +253,108 @@ function testFloodFill() {
   history.push(fullLayerEntry(layer, before, snapshotCanvas(layer), 'fill'));
   history.undo();
   ok('undo del relleno lo deshace', px(layer, 50, 50).a === 0);
+}
+
+/* Una linea suavizada no puede quedar con un halo del fondo contra el relleno, y
+ * el relleno no puede asomar del otro lado, este la linea en la capa que este. */
+function testFillEdge() {
+  const ring = (ctx, width) => {
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(60, 60, 35.3, 0, Math.PI * 2);
+    ctx.stroke();
+  };
+  // peor diferencia contra lo ideal: el disco rojo pintado DEBAJO de la linea
+  const worst = (got, want, inside) => {
+    const a = got.getContext('2d').getImageData(0, 0, 120, 120).data;
+    const b = want.getContext('2d').getImageData(0, 0, 120, 120).data;
+    let max = 0;
+    for (let i = 0; i < 120 * 120; i++) {
+      const r = Math.hypot((i % 120) + 0.5 - 60, ((i / 120) | 0) + 0.5 - 60);
+      if (inside ? r > 35.3 : r < 37.5) continue;
+      for (let k = 0; k < 4; k++) max = Math.max(max, Math.abs(a[i * 4 + k] - b[i * 4 + k]));
+    }
+    return max;
+  };
+
+  for (const where of ['misma capa', 'capa de arriba', 'capa de abajo', 'fondo pintado']) {
+    const doc = new ScrawlDoc(120, 120);
+    const ideal = new ScrawlDoc(120, 120);
+    if (where === 'fondo pintado') {
+      for (const d of [doc, ideal]) { d.active.ctx.fillStyle = '#ffffff'; d.active.ctx.fillRect(0, 0, 120, 120); }
+    }
+    if (where === 'capa de arriba') { ring(doc.addLayer(1).ctx, 4); doc.setActive(0); }
+    else ring(doc.active.ctx, 4);
+    if (where === 'capa de abajo') doc.addLayer(1);
+    doc.recompose();
+
+    const c = ideal.active.ctx;
+    c.fillStyle = '#ff0000';
+    c.beginPath(); c.arc(60, 60, 35.3, 0, Math.PI * 2); c.fill();
+    ring(c, 4);
+    ideal.recompose();
+
+    floodFill({ sample: doc.flat, under: doc.throughActive(), target: doc.active,
+      x: 60, y: 60, color: '#ff0000', tolerance: 0.15 });
+    doc.recompose();
+    const dentro = worst(doc.flat, ideal.flat, true);
+    const fuera = worst(doc.flat, ideal.flat, false);
+    // con la linea arriba el canto se compone dos veces en ningun caso: mismo margen
+    ok(`el relleno llega al borde sin halo (${where})`, dentro <= 24, `peor diferencia ${dentro}`);
+    ok(`y no asoma del otro lado (${where})`, fuera <= 2, `peor diferencia ${fuera}`);
+  }
+
+  // una linea de un pixel: sube hasta la cima y frena
+  const fine = new ScrawlDoc(120, 120);
+  ring(fine.active.ctx, 1);
+  fine.recompose();
+  floodFill({ sample: fine.flat, under: fine.throughActive(), target: fine.active,
+    x: 60, y: 60, color: '#ff0000', tolerance: 0.15 });
+  const d = fine.active.ctx.getImageData(0, 0, 120, 120).data;
+  let leak = 0;
+  for (let i = 0; i < 120 * 120; i++) {
+    const r = Math.hypot((i % 120) + 0.5 - 60, ((i / 120) | 0) + 0.5 - 60);
+    if (r > 37 && d[i * 4 + 3] > 0) leak++;
+  }
+  ok('con una linea de un pixel el relleno no se pasa', leak === 0, `${leak} pixeles afuera`);
+}
+
+/* Con cualquier suavizado, el trazo termina donde se levanto la punta. */
+function testStrokeReachesPen() {
+  for (const smoothing of [0, 0.4, 0.92]) {
+    let last = null, jump = 0;
+    const path = new StrokePath((a, b) => {
+      if (last) jump = Math.max(jump, Math.hypot(a.x - last.x, a.y - last.y));
+      last = b;
+    });
+    path.begin({ x: 10, y: 10, p: 0.8 }, smoothing);
+    for (let i = 1; i <= 12; i++) path.push({ x: 10 + i * 9, y: 10 + i * 4, p: i === 12 ? 0.02 : 0.8 });
+    path.end();
+    ok(`con suavizado ${smoothing} el trazo llega a la punta`,
+      Math.hypot(last.x - 118, last.y - 58) < 0.1, `${last.x.toFixed(1)}, ${last.y.toFixed(1)}`);
+    ok(`y sin huecos ni un final sin presion (${smoothing})`, jump < 0.01 && last.p > 0.3,
+      `hueco ${jump.toFixed(2)} presion ${last.p.toFixed(2)}`);
+  }
+}
+
+/* El borde no puede volver lento al balde: una A4 a 300 DPI llena de rayas. */
+function testFillBig() {
+  const doc = new ScrawlDoc(2480, 3508);
+  const c = doc.active.ctx;
+  c.lineWidth = 5;
+  c.strokeStyle = '#000000';
+  for (let i = 0; i < 60; i++) {
+    c.beginPath(); c.arc(200 + (i % 8) * 290, 200 + ((i / 8) | 0) * 420, 120, 0, Math.PI * 2); c.stroke();
+  }
+  doc.recompose();
+  const run = (under) => {
+    const t0 = performance.now();
+    floodFill({ sample: doc.flat, under, target: doc.active, x: 5, y: 5, color: '#ff0000', tolerance: 0.15 });
+    return performance.now() - t0;
+  };
+  const ms = run(doc.throughActive());
+  ok('rellenar una A4 a 300 DPI tarda menos de 1,5 s', ms < 1500, `${Math.round(ms)} ms`);
 }
 
 // ── 7. capas ────────────────────────────────────────────────────────────────
@@ -784,6 +887,9 @@ async function run() {
     ['region == completo', testRegionEqualsFull],
     ['borrador', testEraser],
     ['flood fill', testFloodFill],
+    ['borde del relleno', testFillEdge],
+    ['final del trazo', testStrokeReachesPen],
+    ['relleno en una hoja grande', testFillBig],
     ['capas', testLayers],
     ['guardar / abrir', testRoundTrip],
     ['presupuesto del historial', testHistoryBudget],

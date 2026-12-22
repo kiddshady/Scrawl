@@ -163,6 +163,7 @@ export class StrokePath {
     this.pts = [];        // puntos ya suavizados
     this.smooth = null;   // estado del filtro
     this.cursor = null;   // ultimo punto emitido
+    this.raw = null;      // donde esta la punta de verdad, sin suavizar
     this.factor = 0;
   }
 
@@ -171,6 +172,7 @@ export class StrokePath {
     this.reset();
     this.factor = Math.max(0, Math.min(0.92, smoothing));
     this.smooth = { x: pt.x, y: pt.y, p: pt.p };
+    this.raw = { x: pt.x, y: pt.y };
     this.pts.push({ ...this.smooth });
     this.cursor = { ...this.smooth };
     return this.cursor;
@@ -179,6 +181,7 @@ export class StrokePath {
   push(pt) {
     const f = this.factor;
     const s = this.smooth;
+    this.raw = { x: pt.x, y: pt.y };
     s.x += (pt.x - s.x) * (1 - f);
     s.y += (pt.y - s.y) * (1 - f);
     // la presion se suaviza siempre un poco: su ruido se ve como pulsos de ancho
@@ -233,10 +236,18 @@ export class StrokePath {
     this.cursor = prev;
   }
 
-  /* Cierra el trazo llevandolo hasta el ultimo punto real: si no, el trazo
-   * termina en el ultimo midpoint y queda medio segmento corto de donde el
-   * usuario efectivamente levanto la punta. */
+  /* Cierra el trazo llevandolo hasta donde se levanto la punta. Faltan dos
+   * tramos: el filtro viene persiguiendo al puntero y con el suavizado alto
+   * queda varios pixeles atras, y la curva termina siempre en un midpoint.
+   *
+   * El tramo que falta va con la presion suavizada y no con la del ultimo
+   * evento, que con un lapiz es casi cero: la punta ya se esta despegando. */
   end() {
+    const { raw, smooth: s } = this;
+    if (raw && Math.hypot(raw.x - s.x, raw.y - s.y) >= 0.05) {
+      this.pts.push({ x: raw.x, y: raw.y, p: s.p });
+      this.#emit();
+    }
     const n = this.pts.length;
     if (n >= 2) {
       const last = this.pts[n - 1];
