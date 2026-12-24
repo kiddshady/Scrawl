@@ -51,6 +51,9 @@ export class StrokeInput {
 
   #down = (e) => {
     if (this.pointerId !== null) return;   // un solo puntero por trazo
+    // los laterales del mouse (atras y adelante) no dibujan. La goma del lapiz
+    // llega como boton 5 y si pasa.
+    if (e.button === 3 || e.button === 4) return;
     e.preventDefault();
     this.pointerId = e.pointerId;
     /* Capturar el puntero: si no, al salirte del canvas mientras dibujas el

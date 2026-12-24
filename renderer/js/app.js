@@ -318,7 +318,7 @@ function beginStroke(pt, mods) {
   hoverPt = pt;
   view.cursor = { x: pt.x, y: pt.y, r: (effective.size / 2) * view.scale };
 
-  painter.begin(effective, color);
+  painter.begin(effective, color, { single: straight });
 
   // shift al apoyar = linea recta, sin cambiar de herramienta
   const straight = t === 'line' || mods.shift;

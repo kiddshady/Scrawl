@@ -15,7 +15,9 @@
  *           mas el trapecio que los une) y un solo fill. Un solo fill importa:
  *           si dibujaras el circulo y el trapecio por separado, el antialiasing
  *           de sus bordes internos se sumaria y dejaria costuras visibles a lo
- *           largo del trazo.
+ *           largo del trazo. Entre un segmento y el siguiente tampoco se suma:
+ *           con la presion bajando el flow, vale el tramo mas fuerte que paso por
+ *           cada pixel (ver #maskToWet).
  * 'soft'  — pincel. Se estampa una punta con degradado radial a lo largo del
  *           camino. La punta se pre-renderiza una sola vez y se reusa escalada;
  *           generar un createRadialGradient por estampa (cientos por trazo)
@@ -157,6 +159,33 @@ class Tip {
   }
 }
 
+// ── presion de la banda dura ────────────────────────────────────────────────
+
+/* Filtro SVG que pasa el gris de la mascara a alfa. Canvas no tiene forma de
+ * quedarse con el MAYOR de dos alfas (source-over siempre los suma), pero si con
+ * el mayor de dos colores: 'lighten' sobre un fondo opaco. */
+const MASK_FILTER = 'scrawl-mask-to-alpha';
+
+function ensureMaskFilter() {
+  if (document.getElementById(MASK_FILTER)) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', '0');
+  svg.setAttribute('height', '0');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.position = 'absolute';
+  const filter = document.createElementNS(NS, 'filter');
+  filter.id = MASK_FILTER;
+  for (const [k, v] of [['x', '0'], ['y', '0'], ['width', '1'], ['height', '1'],
+    ['color-interpolation-filters', 'sRGB']]) filter.setAttribute(k, v);
+  const m = document.createElementNS(NS, 'feColorMatrix');
+  m.setAttribute('type', 'matrix');
+  m.setAttribute('values', '0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  1 0 0 0 0');
+  filter.append(m);
+  svg.append(filter);
+  document.body.append(svg);
+}
+
 // ── el pintor ───────────────────────────────────────────────────────────────
 
 export class Painter {
@@ -167,6 +196,11 @@ export class Painter {
     this.wet.height = doc.height;
     this.ctx = this.wet.getContext('2d');
     this.tip = new Tip();
+    // fuerza de la banda dura en grises; se crea recien cuando un trazo la usa
+    this.mask = null;
+    this.maskCtx = null;
+    this.masking = false;
+    this.maskDirty = null;   // lo que cambio en la mascara y falta pasar al wet
 
     this.active = false;
     this.brush = null;
@@ -200,6 +234,7 @@ export class Painter {
    * vea igual mientras lo dibujas y despues de soltarlo. */
   get wetLayer() {
     if (!this.brush) return null;
+    this.#maskToWet();
     return {
       canvas: this.wet,
       alpha: this.brush.opacity,
@@ -207,7 +242,9 @@ export class Painter {
     };
   }
 
-  begin(brush, color) {
+  /* single: el trazo es un solo segmento (la recta). No puede pisarse a si mismo,
+   * asi que no necesita la mascara, que en una diagonal larga saldria cara. */
+  begin(brush, color, { single = false } = {}) {
     this.syncSize();
     this.brush = brush;
     this.color = color;
@@ -218,6 +255,49 @@ export class Painter {
     this.seed = 1;
     this.frameDirty = null;
     this.ctx.clearRect(0, 0, this.wet.width, this.wet.height);
+    this.masking = !single && brush.kind === BRUSH_KIND.HARD
+      && (brush.flow < 1 || brush.flowPressure > 0);
+    this.maskDirty = null;
+    if (this.masking) this.#clearMask();
+  }
+
+  #clearMask() {
+    if (!this.mask) {
+      ensureMaskFilter();
+      this.mask = document.createElement('canvas');
+      this.maskCtx = this.mask.getContext('2d', { alpha: false });
+    }
+    if (this.mask.width !== this.wet.width || this.mask.height !== this.wet.height) {
+      this.mask.width = this.wet.width;
+      this.mask.height = this.wet.height;
+    }
+    this.maskCtx.globalCompositeOperation = 'source-over';
+    this.maskCtx.fillStyle = '#000000';
+    this.maskCtx.fillRect(0, 0, this.mask.width, this.mask.height);
+  }
+
+  /* Pasa al wet lo que cambio en la mascara: el gris queda como alfa y se tine
+   * del color del trazo. */
+  #maskToWet() {
+    if (!this.maskDirty) return;
+    const d = this.maskDirty;
+    this.maskDirty = null;
+    const x = Math.max(0, Math.floor(d.x)), y = Math.max(0, Math.floor(d.y));
+    const w = Math.min(this.wet.width, Math.ceil(d.x + d.w)) - x;
+    const h = Math.min(this.wet.height, Math.ceil(d.y + d.h)) - y;
+    if (w <= 0 || h <= 0) return;
+    const c = this.ctx;
+    c.save();
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over';
+    c.clearRect(x, y, w, h);
+    c.filter = `url(#${MASK_FILTER})`;
+    c.drawImage(this.mask, x, y, w, h, x, y, w, h);
+    c.filter = 'none';
+    c.globalCompositeOperation = 'source-atop';
+    c.fillStyle = this.color;
+    c.fillRect(x, y, w, h);
+    c.restore();
   }
 
   /* Radio en pixeles de documento para una presion dada. */
@@ -250,17 +330,26 @@ export class Painter {
 
   // ── rasterizado: banda de ancho variable ────────────────────────────────
   #hardBand(a, b) {
-    const c = this.ctx;
+    const c = this.masking ? this.maskCtx : this.ctx;
     const r0 = this.radiusAt(a.p);
     const r1 = this.radiusAt(b.p);
     const dx = b.x - a.x, dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
 
     c.save();
-    c.fillStyle = this.color;
-    /* flow multiplica dentro del wet; con flow=1 (el default de lapiz y
-     * marcador) es alpha 1 y no hay acumulacion posible entre estampas */
-    c.globalAlpha = Math.min(1, this.flowAt(b.p));
+    /* El camino llega en tramos de hasta 2 px y la punta mide mas que eso: cada
+     * pixel recibe varios. Sumandolos, un trazo flojo terminaba igual de opaco
+     * que uno fuerte. Con la presion en juego el flow va como gris a la mascara,
+     * y 'lighten' deja el mayor. */
+    const flow = Math.min(1, this.flowAt(b.p));
+    if (this.masking) {
+      const g = Math.round(flow * 255);
+      c.fillStyle = `rgb(${g},${g},${g})`;
+      c.globalCompositeOperation = 'lighten';
+    } else {
+      c.fillStyle = this.color;
+      c.globalAlpha = flow;
+    }
     c.beginPath();
 
     if (len < 0.01) {
@@ -286,8 +375,9 @@ export class Painter {
     c.fill();
     c.restore();
 
-    this.#grow(Math.min(a.x - r0, b.x - r1), Math.min(a.y - r0, b.y - r1),
-               Math.max(a.x + r0, b.x + r1), Math.max(a.y + r0, b.y + r1));
+    const r = this.#grow(Math.min(a.x - r0, b.x - r1), Math.min(a.y - r0, b.y - r1),
+                         Math.max(a.x + r0, b.x + r1), Math.max(a.y + r0, b.y + r1));
+    if (this.masking) this.maskDirty = grown(this.maskDirty, r);
   }
 
   // ── rasterizado: estampado a lo largo del camino ────────────────────────
@@ -346,6 +436,7 @@ export class Painter {
     const r = { x: x0 - 2, y: y0 - 2, w: (x1 - x0) + 4, h: (y1 - y0) + 4 };
     this.dirty = grown(this.dirty, r);
     this.frameDirty = grown(this.frameDirty, r);
+    return r;
   }
 
   /* Devuelve lo pintado desde la ultima llamada y reinicia el acumulador. */
@@ -359,6 +450,8 @@ export class Painter {
    * que redibuja su trazo entero en cada movimiento del puntero. */
   clearWet() {
     this.ctx.clearRect(0, 0, this.wet.width, this.wet.height);
+    this.maskDirty = null;
+    if (this.masking) this.#clearMask();
     const had = this.dirty;
     this.dirty = null;
     this.frameDirty = null;
@@ -386,6 +479,7 @@ export class Painter {
   cancel() {
     this.active = false;
     this.dirty = null;
+    this.maskDirty = null;
   }
 }
 

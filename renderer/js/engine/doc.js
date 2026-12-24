@@ -171,16 +171,29 @@ export class ScrawlDoc {
   }
 
   /* Aplasta la capa i sobre la i-1, respetando opacidad y blend de la de arriba.
-   * Devuelve la capa que se fue, por si el historial la necesita para deshacer. */
+   * Devuelve la capa que se fue, por si el historial la necesita para deshacer.
+   *
+   * La opacidad de la de abajo se hornea en sus pixeles y la capa queda al 100%:
+   * si no, lo que baja heredaria una opacidad que no era suya. Con cualquiera de
+   * las dos oculta no hace nada: fusionar perderia lo que no se ve. */
   mergeDown(i) {
     if (i <= 0) return null;
     const top = this.layers[i];
     const bottom = this.layers[i - 1];
+    if (!top.visible || !bottom.visible) return null;
     const c = bottom.ctx;
+    if (bottom.opacity < 1) {
+      c.save();
+      c.globalCompositeOperation = 'destination-in';
+      c.fillStyle = `rgba(0,0,0,${bottom.opacity})`;
+      c.fillRect(0, 0, this.width, this.height);
+      c.restore();
+      bottom.opacity = 1;
+    }
     c.save();
     c.globalAlpha = top.opacity;
     c.globalCompositeOperation = top.blend;
-    if (top.visible) c.drawImage(top.canvas, 0, 0);
+    c.drawImage(top.canvas, 0, 0);
     c.restore();
     bottom.rev++;
     const gone = this.removeLayer(i);
@@ -273,15 +286,20 @@ export class ScrawlDoc {
     f.restore();
   }
 
-  /* Lo que se ve hasta la capa activa inclusive, sin las de arriba. El balde lo
-   * usa para saber si una linea va a quedar encima del relleno o debajo. */
+  /* Lo que hay hasta la capa activa inclusive, sin las de arriba. El balde lo usa
+   * para saber si una linea va a quedar encima del relleno o debajo, y para
+   * mezclar el borde.
+   *
+   * La activa va al 100% y en modo normal aunque la capa no lo este: esa mezcla se
+   * ESCRIBE en ella, y despues la capa le aplica su opacidad otra vez. Con la capa
+   * al 50%, el canto de una linea roja volvia lavado y del color del relleno. */
   throughActive() {
     if (this.belowDirty) this.#rebuildBelow();
     const out = makeCanvas(this.width, this.height);
     const c = out.getContext('2d', { willReadFrequently: true });
     c.drawImage(this.below, 0, 0);
     const act = this.active;
-    if (act && act.visible) this.#drawRegion(c, act.canvas, act.opacity, act.blend, this.bounds);
+    if (act && act.visible) this.#drawRegion(c, act.canvas, 1, 'source-over', this.bounds);
     return out;
   }
 

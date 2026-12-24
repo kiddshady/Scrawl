@@ -156,6 +156,68 @@ function testPressure() {
     Math.abs(painter.radiusAt(0.1) - painter.radiusAt(1)) < 0.01);
 }
 
+/* La presion tiene que verse en la opacidad tambien a mano alzada. El camino llega
+ * en tramos cortos que se pisan: sumandolos, un trazo a presion 0,3 quedaba igual
+ * de opaco que uno a fondo. */
+function testHandPressure() {
+  // un trazo como los de la app: punto a punto, componiendo cada tanto
+  const hand = (p, { size = 20, dist = 4, color = '#ff0000', flushEach = true, brush = {} } = {}) => {
+    const doc = new ScrawlDoc(240, 100);
+    const painter = new Painter(doc);
+    painter.begin({ ...makeBrush('pencil'), size, sizePressure: 0, ...brush }, color);
+    const path = new StrokePath((a, b) => painter.segment(a, b));
+    painter.dot(path.begin({ x: 20, y: 50, p: p(0) }, 0));
+    for (let x = 20 + dist; x <= 220; x += dist) {
+      path.push({ x, y: 50, p: p((x - 20) / 200) });
+      if (flushEach) doc.recompose(painter.takeFrameDirty(), painter.wetLayer);
+    }
+    path.end();
+    painter.commit(doc.active);
+    return doc.active;
+  };
+
+  for (const p of [0.1, 0.3, 0.6]) {
+    const want = 255 * (1 - 0.35 * (1 - p));
+    for (const [size, dist] of [[4, 1], [20, 1], [20, 9], [80, 4]]) {
+      const got = px(hand(() => p, { size, dist }), 120, 50);
+      near(got.a, want, 3, `a mano alzada la presion ${p} da su opacidad (${size} px, paso ${dist})`);
+      ok(`y el color queda intacto (${p}, ${size} px, paso ${dist})`, got.r >= 252 && got.g <= 3 && got.b <= 3,
+        `rgb=${got.r},${got.g},${got.b}`);
+    }
+  }
+
+  // a fondo sigue siendo el trazo de siempre, borde incluido
+  const full = hand(() => 1), plain = hand(() => 1, { brush: { flowPressure: 0 } });
+  const a = full.ctx.getImageData(0, 0, 240, 100).data;
+  const b = plain.ctx.getImageData(0, 0, 240, 100).data;
+  let worst = 0;
+  for (let i = 0; i < a.length; i++) if (b[i | 3] > 8) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+  ok('a presion completa el trazo no cambia', worst <= 6, `peor diferencia ${worst}`);
+
+  // componer de a poco o todo al final da lo mismo
+  const once = hand((t) => 0.2 + 0.8 * t, { flushEach: false }).ctx.getImageData(0, 0, 240, 100).data;
+  const live = hand((t) => 0.2 + 0.8 * t).ctx.getImageData(0, 0, 240, 100).data;
+  let diff = 0;
+  for (let i = 3; i < once.length; i += 4) diff = Math.max(diff, Math.abs(once[i] - live[i]));
+  ok('componer por tramos no deja costuras en el trazo', diff <= 2, `peor diferencia ${diff}`);
+
+  // una pasada floja sobre una fuerte, en el mismo trazo, no la aclara
+  const doc = new ScrawlDoc(100, 100);
+  const painter = new Painter(doc);
+  painter.begin({ ...makeBrush('pencil'), size: 20 }, '#000000');
+  painter.segment({ x: 20, y: 50, p: 1 }, { x: 80, y: 50, p: 1 });
+  doc.recompose(painter.takeFrameDirty(), painter.wetLayer);
+  painter.segment({ x: 50, y: 20, p: 0.1 }, { x: 50, y: 80, p: 0.1 });
+  painter.commit(doc.active);
+  ok('cruzarse flojo no aclara lo que ya estaba', px(doc.active, 50, 50).a >= 254, `alfa ${px(doc.active, 50, 50).a}`);
+
+  // el trazo siguiente arranca limpio
+  painter.begin({ ...makeBrush('pencil'), size: 20 }, '#000000');
+  painter.dot({ x: 90, y: 90, p: 0.5 });
+  const wet = pxOf(painter.wetLayer.canvas, 50, 50).a;
+  ok('un trazo nuevo no arrastra el anterior', wet === 0, `alfa ${wet}`);
+}
+
 // ── 4. recomponer una region == recomponer todo ─────────────────────────────
 
 /* La optimizacion por region es invisible cuando funciona y produce costuras
@@ -320,6 +382,29 @@ function testFillEdge() {
   ok('con una linea de un pixel el relleno no se pasa', leak === 0, `${leak} pixeles afuera`);
 }
 
+/* En una capa translucida el balde mezcla el borde con el color de la capa, no con
+ * el que se ve despues de aplicarle la opacidad: lo que escribe vuelve a pasar por
+ * ella. */
+function testFillTranslucent() {
+  const run = (opacity, blend) => {
+    const doc = new ScrawlDoc(80, 80);
+    const layer = doc.active;
+    layer.ctx.fillStyle = '#ff0000';
+    layer.ctx.fillRect(40, 0, 4, 80);
+    layer.opacity = opacity;
+    layer.blend = blend;
+    doc.recompose();
+    floodFill({ sample: doc.flat, under: doc.throughActive(), target: layer,
+      x: 10, y: 10, color: '#0000ff', tolerance: 0.1 });
+    return px(layer, 40, 40);
+  };
+  for (const [op, blend] of [[1, 'source-over'], [0.5, 'source-over'], [0.3, 'multiply']]) {
+    const c = run(op, blend);
+    ok(`el balde no se come el borde de la linea (capa al ${op * 100}%, ${blend})`,
+      c.r >= 250 && c.b <= 5 && c.a === 255, `rgba=${c.r},${c.g},${c.b},${c.a}`);
+  }
+}
+
 /* Con cualquier suavizado, el trazo termina donde se levanto la punta. */
 function testStrokeReachesPen() {
   for (const smoothing of [0, 0.4, 0.92]) {
@@ -396,6 +481,40 @@ function testLayers() {
   const merged = pxOf(doc.flat, 20, 40);
   ok('merge conserva la mezcla', merged.r > 100 && merged.g > 100,
     `rgb=${merged.r},${merged.g},${merged.b}`);
+
+  // fusionar no cambia lo que se ve, tenga la opacidad que tenga la de abajo
+  for (const [ob, ot, bt] of [[0.5, 1, 'source-over'], [0.5, 0.4, 'source-over'], [1, 0.5, 'multiply'], [0.25, 1, 'source-over']]) {
+    const d = new ScrawlDoc(30, 10);
+    d.active.ctx.fillStyle = '#ffffff';
+    d.active.ctx.fillRect(0, 0, 30, 10);
+    const low = d.addLayer(1);
+    low.ctx.fillStyle = '#0000ff';
+    low.ctx.fillRect(0, 0, 20, 10);
+    low.opacity = ob;
+    const up = d.addLayer(2);
+    up.ctx.fillStyle = '#ff0000';
+    up.ctx.fillRect(10, 0, 20, 10);
+    up.opacity = ot;
+    up.blend = bt;
+    d.recompose();
+    const seen = [5, 15].map((x) => pxOf(d.flat, x, 5));
+    const solo = pxOf(d.flat, 25, 5);
+    d.mergeDown(2);
+    d.recompose();
+    const now = [5, 15].map((x) => pxOf(d.flat, x, 5));
+    if (bt === 'source-over') { seen.push(solo); now.push(pxOf(d.flat, 25, 5)); }
+    const worst = Math.max(...seen.flatMap((c, i) => ['r', 'g', 'b', 'a'].map((k) => Math.abs(c[k] - now[i][k]))));
+    ok(`merge no cambia lo que se ve (abajo ${ob}, arriba ${ot} ${bt})`, worst <= 3 && d.layers.length === 2,
+      `peor diferencia ${worst}`);
+  }
+  for (const hidden of [0, 1]) {
+    const d = new ScrawlDoc(10, 10);
+    d.active.ctx.fillRect(0, 0, 10, 10);
+    d.addLayer(1).ctx.fillRect(0, 0, 10, 10);
+    d.layers[hidden].visible = false;
+    ok(`merge con la capa ${hidden ? 'de arriba' : 'de abajo'} oculta no toca nada`,
+      d.mergeDown(1) === null && d.layers.length === 2 && px(d.layers[0], 5, 5).a === 255);
+  }
 
   const gone = doc.removeLayer(0);
   ok('no se puede borrar la unica capa', gone === null && doc.layers.length === 1);
@@ -884,10 +1003,12 @@ async function run() {
     ['capa wet', testWetNoBuildup],
     ['recta llena', testHardLineSolid],
     ['presion', testPressure],
+    ['presion a mano alzada', testHandPressure],
     ['region == completo', testRegionEqualsFull],
     ['borrador', testEraser],
     ['flood fill', testFloodFill],
     ['borde del relleno', testFillEdge],
+    ['relleno en una capa translucida', testFillTranslucent],
     ['final del trazo', testStrokeReachesPen],
     ['relleno en una hoja grande', testFillBig],
     ['capas', testLayers],

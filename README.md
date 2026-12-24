@@ -12,7 +12,7 @@ npm start
 | --- | --- |
 | `npm start` | Abre la app |
 | `npm run dev` | Abre con DevTools |
-| `npm test` | Autotest del motor (104 aserciones, sale con código 1 si algo falla) |
+| `npm test` | Autotest del motor (165 aserciones, sale con código 1 si algo falla) |
 | `npm run smoke:selection` | Smoke real de toolbar, arrastre, borrar, undo y deseleccionar |
 | `npm run shot` | Abre, dibuja trazos de muestra, guarda `.shots/ui.png` y cierra |
 | `npm run shot:puck` | Lo mismo, con el puck de navegación abierto sobre el dibujo |
@@ -289,6 +289,11 @@ soltar.** Si se pintara directo con opacidad 40%, cada cruce del trazo consigo m
 quedaría al 64% y verías manchas oscuras en cada superposición. Con el wet, la
 opacidad se aplica una sola vez al trazo entero. El autotest lo verifica comparando
 el alpha en el cruce contra el de los brazos.
+
+La presión tiene el mismo problema un nivel más adentro: el camino llega en tramos de
+2 px que se pisan, y sumándolos un trazo flojo terminaba tan opaco como uno a fondo.
+El lápiz los junta en una máscara de grises con `lighten`, que se queda con el tramo
+más fuerte que pasó por cada píxel, y de ahí sale el alfa del wet.
 
 **El historial guarda el rectángulo que el trazo tocó, no el lienzo.** Un garabato de
 200×200 en un documento de 1920×1200 cuesta 160 KB en vez de 9 MB. El límite es de
