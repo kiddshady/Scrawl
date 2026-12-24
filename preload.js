@@ -60,6 +60,20 @@ contextBridge.exposeInMainWorld('scrawl', {
     },
   },
 
+  // la copia de rescate de lo que esta sin guardar (ver renderer/js/rescue.js)
+  rescue: {
+    write: (json) => ipcRenderer.invoke('rescue:write', { json }),
+    clear: () => ipcRenderer.send('rescue:clear'),
+    load: () => ipcRenderer.invoke('rescue:load'),
+    broken: () => ipcRenderer.send('rescue:broken'),
+    // la ventana se escondio o Windows se apaga: no hay que esperar la pausa
+    onNow: (fn) => {
+      const handler = () => fn();
+      ipcRenderer.on('rescue:now', handler);
+      return () => ipcRenderer.off('rescue:now', handler);
+    },
+  },
+
   clip: {
     // { data, path?, layer? } — layer viene cuando lo copiado fue una capa de Scrawl
     readImage: () => ipcRenderer.invoke('clipboard:read-image'),

@@ -375,7 +375,11 @@ export class ScrawlDoc {
 
   // ── serializacion ─────────────────────────────────────────────────────────
 
-  toJSON() {
+  toJSON() { return this.describe((l) => l.canvas.toDataURL('image/png')); }
+
+  /* encode decide como sale cada capa: guardar la hornea en el momento, la copia de
+   * rescate la va codificando aparte. */
+  describe(encode) {
     return {
       format: 'scrawl',
       version: 1,
@@ -394,7 +398,7 @@ export class ScrawlDoc {
         blend: l.blend,
         // dataURL en vez de un blob aparte: un .scrawl es un solo archivo de
         // texto, facil de inspeccionar y de versionar
-        data: l.canvas.toDataURL('image/png'),
+        data: encode(l),
       })),
     };
   }

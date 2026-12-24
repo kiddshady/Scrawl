@@ -25,6 +25,7 @@ import {
   History, pixelEntry, grab, snapshotCanvas, fullLayerEntry, layersEntry, docState,
   canvasEntry, canvasState, formatBytes,
 } from './engine/history.js';
+import { initRescue } from './rescue.js';
 import { hydrateIcons, icon } from './ui/icons.js';
 import { el, makeSelect, toast } from './ui/controls.js';
 import { modalOpen } from './ui/modal.js';
@@ -164,6 +165,8 @@ let unsavedShown = false;
 /* Todo lo que depende de si hay algo que perder se entera por aca. */
 function syncUnsaved() {
   const on = unsaved();
+  if (on) rescue.touch();
+  else rescue.clear();
   if (on === unsavedShown) return;
   unsavedShown = on;
   q('sc-docname').classList.toggle('dirty', on);
@@ -171,6 +174,19 @@ function syncUnsaved() {
   window.scrawl.file.reportDirty(on);
   syncTitle();
 }
+
+let rescueWarned = false;
+const rescue = initRescue({
+  doc,
+  busy: () => !!(stroke || placeDrag || selecting),
+  path: () => docPath,
+  extra: () => (placing ? landedLayer(placing, landingRect(placing)) : null),
+  onFail: () => {
+    if (rescueWarned) return;
+    rescueWarned = true;
+    toast('Scrawl can’t keep a safety copy of this drawing — save it soon', 'alert', 5000);
+  },
+});
 
 /* El nombre del documento va en la barra propia y ADEMAS en el titulo de la
  * ventana, que la app no muestra pero Windows si: en Alt+Tab y en la barra de
@@ -2016,7 +2032,23 @@ window.scrawl.file.onOpenFile(({ json, path, error }) => {
 
 // ── primer arranque ─────────────────────────────────────────────────────────
 
-function boot() {
+/* El dibujo que quedo sin guardar la vez anterior vuelve solo, y vuelve sin
+ * guardar: nada se escribio en su archivo. */
+async function restoreRescued() {
+  const back = await rescue.load((json) => ScrawlDoc.fromJSON(json));
+  if (back?.doc) {
+    adoptDoc(back.doc, back.path);
+    rescue.adopt();
+    markDirty(true);
+    toast('Your unsaved drawing is back', 'save', 5000);
+  } else if (back?.failed) {
+    toast('There was an unsaved drawing, but its copy could not be read', 'alert', 6000);
+  } else if (params.has('recovered')) {
+    toast('Scrawl had to restart this window — unsaved changes were lost', 'alert', 6000);
+  }
+}
+
+async function boot() {
   view.resize();
   doc.recompose();
   view.fit();
@@ -2028,9 +2060,7 @@ function boot() {
   setTool('brush', { silent: true });
   hint(hintFor('brush'));
   syncTitle();
-  if (params.has('recovered')) {
-    toast('Scrawl had to restart this window — unsaved changes were lost', 'alert', 6000);
-  }
+  await restoreRescued();
   invalidate();
 
   q('sc-app').classList.add('ready');

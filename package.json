@@ -14,6 +14,7 @@
     "smoke:focus": "node build/smoke-focus.js",
     "smoke:guard": "node build/smoke-guard.js",
     "smoke:tools": "node build/smoke-tools.js",
+    "smoke:rescue": "node build/smoke-rescue.js",
     "smoke:edits": "node build/smoke-edits.js",
     "shot": "electron . --ui-shot=.shots/ui.png:demo",
     "shot:puck": "electron . --ui-shot=.shots/puck.png:puck",

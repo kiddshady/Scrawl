@@ -145,6 +145,54 @@ const dirtyWins = new WeakSet();
  * preguntarle mas): la proxima vez que se cierren, se cierran. */
 const closeApproved = new WeakSet();
 
+/* Copia de rescate de lo que esta sin guardar.
+ *
+ * La bandeja tiene un lado malo: el dibujo sigue vivo en una ventana que nadie ve,
+ * y Windows puede apagarse sin que nadie lo recuerde. Tampoco habia nada contra un
+ * corte de luz o un renderer caido. Cada ventana con trabajo sin guardar deja una
+ * copia en userData/rescue (la arma renderer/js/rescue.js); guardar o descartar la
+ * borra, y la que siga ahi al arrancar es un dibujo que nadie llego a guardar.
+ *
+ * Es un .scrawl comun con un campo de mas: si algo saliera mal, se abre a mano.
+ *
+ * Los modos de verificacion no participan. Un smoke sin carpeta de datos propia
+ * tampoco: comparte la de la app instalada y se llevaria sus copias. */
+const RESCUE_ON = !SELFTEST && !UI_SHOT && (!SMOKE || !!process.env.SCRAWL_USER_DATA);
+const rescueDir = () => path.join(app.getPath('userData'), 'rescue');
+const rescues = new WeakMap();   // ventana -> { file, restore, queue, done }
+let rescueSeq = 0;
+
+function initRescue(win, orphan) {
+  rescues.set(win, {
+    file: orphan || path.join(rescueDir(), `${Date.now()}-${process.pid}-${++rescueSeq}.scrawl`),
+    restore: !!orphan,
+    queue: Promise.resolve(),
+    done: false,
+  });
+}
+
+// escribir y borrar van en fila: un borrado no puede adelantarse a la escritura
+function rescueStep(slot, fn) {
+  const step = slot.queue.then(fn);
+  slot.queue = step.catch((err) => console.error(`[rescate] ${err.message}`));
+  return step;
+}
+
+const dropRescue = (slot) => rescueStep(slot, () => fs.rm(slot.file, { force: true }));
+
+/* Las copias que quedaron de una sesion anterior. La app es de instancia unica,
+ * asi que en este momento ninguna tiene dueño. Los temporales son escrituras que
+ * se cortaron por la mitad: no sirven. */
+async function orphanRescues() {
+  if (!RESCUE_ON) return [];
+  let names;
+  try { names = await fs.readdir(rescueDir()); } catch { return []; }
+  for (const n of names) {
+    if (n.endsWith('.tmp')) await fs.rm(path.join(rescueDir(), n), { force: true }).catch(() => {});
+  }
+  return names.filter((n) => n.endsWith('.scrawl')).sort().map((n) => path.join(rescueDir(), n));
+}
+
 /* La app se va a la bandeja en vez de cerrarse.
  *
  * Cerrar la ULTIMA ventana — la X, Alt+F4, Ctrl+W, la barra de tareas — la
@@ -262,12 +310,16 @@ function placeFor(opener) {
  *         hoja de la que la abrio, por el mismo motivo que Ctrl+N. Viaja por la
  *         linea de comandos del renderer porque tiene que estar ANTES de crear
  *         el documento — crearlo en A4 y reemplazarlo despues costaria cuatro
- *         lienzos de 35 MB para nada. */
-function createWindow({ opener = null, seed = null } = {}) {
+ *         lienzos de 35 MB para nada.
+ * rescue  copia de rescate que esta ventana tiene que recuperar, si hay una
+ * shift   cuanto correrla, cuando al arrancar se abren varias a la vez */
+function createWindow({ opener = null, seed = null, rescue = null, shift = 0 } = {}) {
   // la primera ventana es la que corre los modos de verificacion y recibe el
   // archivo de la linea de comandos: son cosas del arranque, no de cada ventana
   const primary = windows.size === 0;
   const at = placeFor(opener);
+  at.x += shift;
+  at.y += shift;
 
   const win = new BrowserWindow({
     /* Crear fuera de pantalla: el flash del compositor DWM ocurre en el primer
@@ -295,6 +347,7 @@ function createWindow({ opener = null, seed = null } = {}) {
   });
 
   windows.add(win);
+  initRescue(win, rescue);
   let crashes = [];
   win.on('focus', () => { lastFocused = win; });
   win.on('closed', () => {
@@ -314,6 +367,8 @@ function createWindow({ opener = null, seed = null } = {}) {
     if (!quitting && tray && openWins().every((w) => w === win)) {
       e.preventDefault();
       win.hide();
+      // escondida se olvida: la copia de rescate se pone al dia ya
+      win.webContents.send('rescue:now');
       return;
     }
     if (!dirtyWins.has(win)) return;
@@ -322,6 +377,11 @@ function createWindow({ opener = null, seed = null } = {}) {
     // la pregunta tiene que verse aunque la ventana estuviera en la bandeja
     reveal(win);
     win.webContents.send('window:confirm-close');
+  });
+  /* Windows pregunta si puede apagar. No se lo frena: se aprovecha el margen para
+   * dejar la copia de rescate al dia, y el dibujo vuelve al abrir la app. */
+  win.on('query-session-end', () => {
+    if (!win.webContents.isCrashed()) win.webContents.send('rescue:now');
   });
   // Windows cerrando sesion o apagando: no hay bandeja que valga
   win.on('session-end', () => { quitting = true; });
@@ -337,6 +397,8 @@ function createWindow({ opener = null, seed = null } = {}) {
     crashes = crashes.filter((t) => now - t < 60 * 1000);
     crashes.push(now);
     if (crashes.length > 3) return;
+    const slot = rescues.get(win);
+    if (slot) slot.restore = true;
     console.error(`[ventana] se cayo (${details.reason}), se recarga`);
     setTimeout(() => {
       if (!win.isDestroyed()) win.loadURL('scrawl://app/index.html?recovered=1');
@@ -509,8 +571,13 @@ if (!gotLock) {
     registerProtocol();
     // los modos de verificacion son procesos efimeros: nada que dejar en la bandeja
     if (!SELFTEST && !UI_SHOT) createTray();
-    createWindow();
-    initUpdates();
+    orphanRescues().then((orphans) => {
+      /* Un dibujo por ventana. Si ademas se abrio un archivo, la primera ventana es
+       * suya y los rescatados van en las otras. */
+      createWindow({ rescue: pendingFile ? null : orphans.shift() });
+      orphans.forEach((rescue, i) => createWindow({ rescue, shift: CASCADE * (i + 1) }));
+      initUpdates();
+    });
   });
 }
 
@@ -538,9 +605,17 @@ ipcMain.on('window:toggle-maximize', (e) => {
 });
 ipcMain.on('window:close', (e) => senderWin(e)?.close());
 // la respuesta al dialogo de cerrar: guardado, o descartado a proposito
-ipcMain.on('window:close-confirmed', (e) => {
+ipcMain.on('window:close-confirmed', async (e) => {
   const win = senderWin(e);
   if (!win) return;
+  /* Guardado o descartado: la copia de rescate sobra. Se borra ANTES de cerrar,
+   * porque con la ultima ventana se va el proceso. */
+  const slot = rescues.get(win);
+  if (slot) {
+    slot.done = true;
+    await dropRescue(slot).catch(() => {});
+  }
+  if (win.isDestroyed()) return;
   closeApproved.add(win);
   win.close();
 });
@@ -603,6 +678,42 @@ function handleFile(channel, fn) {
     }
   });
 }
+
+// ── copia de rescate ────────────────────────────────────────────────────────
+
+handleFile('rescue:write', async (e, { json }) => {
+  const slot = rescues.get(senderWin(e));
+  if (!RESCUE_ON || !slot || slot.done) return { ok: true };
+  await rescueStep(slot, async () => {
+    await fs.mkdir(rescueDir(), { recursive: true });
+    await writeSafe(slot.file, json);
+  });
+  return { ok: true };
+});
+
+ipcMain.on('rescue:clear', (e) => {
+  const slot = rescues.get(senderWin(e));
+  if (slot) dropRescue(slot).catch(() => {});
+});
+
+/* Lo que esta ventana tiene que recuperar, o null. Se entrega una sola vez. */
+handleFile('rescue:load', async (e) => {
+  const slot = rescues.get(senderWin(e));
+  if (!slot?.restore) return null;
+  slot.restore = false;
+  await slot.queue;
+  try { return { ok: true, json: await fs.readFile(slot.file, 'utf8') }; } catch (err) {
+    if (err.code === 'ENOENT') return null;   // no habia nada sin guardar
+    throw err;
+  }
+});
+
+/* No se pudo leer: se la aparta en vez de borrarla, asi no vuelve a aparecer en
+ * cada arranque pero sigue estando. */
+ipcMain.on('rescue:broken', (e) => {
+  const slot = rescues.get(senderWin(e));
+  if (slot) rescueStep(slot, () => fs.rename(slot.file, `${slot.file}.broken`)).catch(() => {});
+});
 
 handleFile('file:export-png', async (e, { data, suggestedName }) => {
   const { canceled, filePath } = await dialog.showSaveDialog(senderWin(e), {

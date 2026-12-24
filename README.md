@@ -221,6 +221,20 @@ acuerda de que están ahí. El ícono de la bandeja (`build/tray.ico`) lo genera
 `npm run icons` junto con el master: el mismo trazo, rasterizado a 16/20/24/32 con
 un piso de grosor para que a 16 px no se corte.
 
+### Lo que está sin guardar vuelve
+
+La bandeja tenía un lado malo: el dibujo quedaba vivo en una ventana que nadie ve, y
+Windows se podía apagar sin que nadie lo recordara. Ahora, mientras haya cambios sin
+guardar, cada ventana mantiene una copia de rescate en `%APPDATA%\scrawl\rescue`: se
+escribe cuando la mano para unos segundos, cada 15 si no para, y en el momento al irse
+a la bandeja o cuando Windows avisa que se apaga. Si la app se murió — apagado, corte
+de luz, una ventana que se cayó —, al abrirla el dibujo está ahí, con su nombre y
+marcado como sin guardar.
+
+No es un guardado: el archivo del dibujo no se toca, y guardar o descartar borra la
+copia. Es un `.scrawl` común, así que también se puede abrir a mano. Una que no se
+pueda leer se aparta con `.broken` al final en vez de borrarse.
+
 ## Actualizaciones
 
 La app mira los releases de este repo al arrancar y cada seis horas. Si hay una
@@ -263,6 +277,7 @@ renderer/
   index.html         el layout, más el splash inline que mata el FOUC
   css/scrawl.css     design system: tokens, controles propios
   js/app.js          orquestador: qué pasa cuando el stylus se apoya
+  js/rescue.js       la copia de rescate de lo que está sin guardar
   js/engine/
     doc.js           documento, capas, composición (caché below + región)
     paper.js         tamaños de papel, mm ↔ px, reconocimiento del lienzo
@@ -326,6 +341,11 @@ Del PDF verifica las dos cosas que lo romperían en silencio — un archivo que 
 que tiene que pesar y recién no abre en el visor del otro: que cada posición de la
 tabla xref caiga justo en su objeto, y que los píxeles vuelvan idénticos después de
 descomprimir y deshacer el filtro.
+
+Los humos manejan la app de verdad: `smoke:guard` (nada se descarta sin preguntar),
+`smoke:rescue` (mata la app y comprueba que el dibujo vuelva), `smoke:edits` (cada
+acción cae en la capa elegida), `smoke:tools`, `smoke:selection` y `smoke:focus`, que
+necesita la ventana activa y va solo.
 
 `npm run shot` es la contraparte visual: abre la app, dibuja una muestra con cada
 pincel usando presión variable y guarda un PNG. Un cambio en el rasterizado se
