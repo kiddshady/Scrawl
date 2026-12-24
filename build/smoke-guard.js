@@ -149,6 +149,18 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'scrawl-guard-'));
       assert.equal(await op(), opAntes, 'la rueda dejo mas de un paso');
     } else assert.fail('la rueda no movio la opacidad: el selector no es');
 
+    // sin ningun paso previo, el primer Ctrl+Z ya deshace la rueda
+    await page.keyboard.press('Control+n');
+    await page.waitForTimeout(400);
+    if (await modal()) await page.getByRole('button', { name: 'Don’t save' }).click();
+    await page.waitForTimeout(700);
+    await page.locator('#sc-layer-op').hover();
+    await page.mouse.wheel(0, 100);
+    assert.notEqual(await op(), opAntes, 'la rueda no movio la opacidad');
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(100);
+    assert.equal(await op(), opAntes, 'el primer Ctrl+Z no deshizo la rueda');
+
     // una ventana que se cae vuelve sola
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer());
     let viva = false;

@@ -10,7 +10,7 @@
  * deja abierta durante horas eso se nota. */
 
 import {
-  ScrawlDoc, BLEND_MODES, clampRect, unionRect, loadImage, layerBounds, makeCanvas,
+  ScrawlDoc, Layer, BLEND_MODES, clampRect, unionRect, loadImage, layerBounds, makeCanvas,
 } from './engine/doc.js';
 import { Viewport } from './engine/viewport.js';
 import { Painter, BRUSHES, TOOL_SETTINGS, makeBrush, toHex } from './engine/brush.js';
@@ -152,8 +152,20 @@ function invalidate() {
 
 function markDirty(on = true) {
   if (on) changeCount++;
-  if (dirtyDoc === on) return;
   dirtyDoc = on;
+  syncUnsaved();
+}
+
+/* Una imagen que todavia flota tambien es trabajo sin guardar, aunque no este en
+ * el documento: New u Open se la llevaban sin preguntar. */
+const unsaved = () => dirtyDoc || !!placing;
+let unsavedShown = false;
+
+/* Todo lo que depende de si hay algo que perder se entera por aca. */
+function syncUnsaved() {
+  const on = unsaved();
+  if (on === unsavedShown) return;
+  unsavedShown = on;
   q('sc-docname').classList.toggle('dirty', on);
   // el principal lo necesita para no reiniciar la app con esto sin guardar
   window.scrawl.file.reportDirty(on);
@@ -170,7 +182,7 @@ function setDocName(path) {
 
 function syncTitle() {
   const name = docPath ? baseName(docPath) : 'Untitled';
-  document.title = `${dirtyDoc ? '● ' : ''}${name} — Scrawl`;
+  document.title = `${unsaved() ? '● ' : ''}${name} — Scrawl`;
 }
 
 // ── herramientas ────────────────────────────────────────────────────────────
@@ -318,10 +330,9 @@ function beginStroke(pt, mods) {
   hoverPt = pt;
   view.cursor = { x: pt.x, y: pt.y, r: (effective.size / 2) * view.scale };
 
-  painter.begin(effective, color, { single: straight });
-
   // shift al apoyar = linea recta, sin cambiar de herramienta
   const straight = t === 'line' || mods.shift;
+  painter.begin(effective, color, { single: straight });
 
   stroke = {
     layer,
@@ -585,7 +596,7 @@ function clearSelection({ silent = false } = {}) {
   return true;
 }
 
-async function copySelection({ announce = true } = {}) {
+async function copySelectionNow({ announce = true } = {}) {
   const layer = doc.active;
   const rect = selection;
   if (!layer || !rect) return false;
@@ -608,6 +619,8 @@ async function copySelection({ announce = true } = {}) {
   return true;
 }
 
+const copySelection = guarded('Could not copy the selection', copySelectionNow);
+
 function eraseSelected(label, announce = true) {
   const layer = doc.active;
   const rect = selection;
@@ -629,11 +642,11 @@ function eraseSelected(label, announce = true) {
   return true;
 }
 
-async function cutSelection() {
+const cutSelection = guarded('Could not cut the selection', async () => {
   if (!selection) return;
   const layer = doc.active;
   const rect = { ...selection };
-  if (!(await copySelection({ announce: false }))) return;
+  if (!(await copySelectionNow({ announce: false }))) return;
   /* El portapapeles cruza IPC. Si durante ese await se cambio de capa o se armo
    * otra seleccion, no hay que cortar ese destino nuevo: la copia ya hecha sigue
    * siendo valida y la interrupcion convierte la accion, de forma segura, en
@@ -644,14 +657,12 @@ async function cutSelection() {
   if (eraseSelected('cut selection', false)) {
     toast(`Cut selection · ${rect.w}×${rect.h}`, 'clipboard');
   }
-}
+});
 
 function deleteSelection() { eraseSelected('delete selection'); }
 
 function clearLayer() {
-  settleStroke();
-  commitPlacement();
-  const layer = doc.active;
+  const layer = settleGesture();
   if (!layer) return;
   const before = snapshotCanvas(layer);
   layer.clear();
@@ -666,15 +677,28 @@ function clearLayer() {
 
 // ── acciones de capa ────────────────────────────────────────────────────────
 
+/* Cierra lo que este a medias y devuelve la capa que estaba elegida.
+ *
+ * Una imagen flotando aterriza en una capa nueva, que pasa a ser la activa. Leer
+ * doc.active despues de eso le daba la accion a la imagen: Delete Layer borraba lo
+ * recien pegado y no la capa marcada en el panel. */
+function settleGesture() {
+  settleStroke();
+  const chosen = doc.active;
+  commitPlacement();
+  return chosen;
+}
+
 /* Toda accion estructural se envuelve en un par de estados: se fotografia la
  * estructura antes, se hace el cambio, se fotografia despues. Como las fotos
  * guardan referencias a los objetos Layer y no sus pixeles, deshacer un borrado
- * de capa devuelve el canvas intacto y sin costo de memoria. */
+ * de capa devuelve el canvas intacto y sin costo de memoria.
+ *
+ * fn recibe la posicion de la capa elegida. */
 function structural(label, fn) {
-  settleStroke();
-  commitPlacement();
+  const chosen = settleGesture();
   const before = docState(doc);
-  const result = fn();
+  const result = fn(doc.layers.indexOf(chosen));
   const after = docState(doc);
   history.push(layersEntry(doc, before, after, label));
   markDirty(true);
@@ -691,14 +715,14 @@ function refreshAll() {
 }
 
 function addLayer() {
-  const layer = structural('add layer', () => doc.addLayer(doc.activeIndex + 1));
+  const layer = structural('add layer', (at) => doc.addLayer(at + 1));
   layersPanel.markEntering(layer.id);
   layersPanel.render();
   toast('Layer added', 'plus');
 }
 
 function duplicateLayer() {
-  const copy = structural('duplicate layer', () => doc.duplicateLayer(doc.activeIndex));
+  const copy = structural('duplicate layer', (at) => doc.duplicateLayer(at));
   layersPanel.markEntering(copy.id);
   layersPanel.render();
   toast('Layer duplicated', 'duplicate');
@@ -706,16 +730,17 @@ function duplicateLayer() {
 
 function deleteLayer() {
   if (doc.layers.length <= 1) { toast('Can’t delete the only layer', 'trash'); return; }
-  structural('delete layer', () => doc.removeLayer(doc.activeIndex));
+  structural('delete layer', (at) => doc.removeLayer(at));
   toast('Layer deleted', 'trash');
 }
 
 function mergeDown() {
-  settleStroke();
-  commitPlacement();
-  if (doc.activeIndex <= 0) { toast('Nothing below to merge into', 'merge'); return; }
-  const i = doc.activeIndex;
+  const i = doc.layers.indexOf(settleGesture());
+  if (i <= 0) { toast('Nothing below to merge into', 'merge'); return; }
   const bottom = doc.layers[i - 1];
+  // fusionar con una oculta perderia lo que tiene sin que se note
+  if (!doc.layers[i].visible) { toast('That layer is hidden — show it to merge', 'eyeOff'); return; }
+  if (!bottom.visible) { toast('The layer below is hidden — show it to merge', 'eyeOff'); return; }
   /* Merge toca pixeles Y estructura, asi que necesita las dos cosas: los pixeles
    * de la capa de abajo (que recibe el aplastado) y la lista de capas. */
   const pixBefore = snapshotCanvas(bottom);
@@ -727,7 +752,7 @@ function mergeDown() {
   const pix = fullLayerEntry(bottom, pixBefore, pixAfter, 'merge pixels');
   const str = layersEntry(doc, structBefore, structAfter, 'merge layers');
   history.push({
-    kind: 'merge', label: 'merge down', bytes: pix.bytes,
+    kind: 'merge', label: 'merge down', bytes: pix.bytes + str.bytes,
     undo() { str.undo(); pix.undo(); },
     redo() { pix.redo(); str.redo(); },
   });
@@ -853,13 +878,15 @@ function fileFailed(what, res) {
 
 /* Para las acciones de un clic: lo que reviente adentro termina en un aviso y no
  * en una promesa rechazada que nadie mira. */
-const guarded = (what, fn) => async (...args) => {
-  try { return await fn(...args); } catch (err) {
-    console.error(err);
-    toast(what, 'alert', 5000);
-    return false;
-  }
-};
+function guarded(what, fn) {
+  return async (...args) => {
+    try { return await fn(...args); } catch (err) {
+      console.error(err);
+      toast(what, 'alert', 5000);
+      return false;
+    }
+  };
+}
 
 const exportPNG = guarded('Could not export the PNG', async () => {
   commitPlacement();
@@ -922,8 +949,7 @@ const copyToClipboard = guarded('Could not copy', async () => {
  * Al portapapeles va como imagen normal ademas de con su marca: en cualquier
  * otra app se pega como un PNG con transparencia. */
 const copyLayer = guarded('Could not copy the layer', async () => {
-  commitPlacement();
-  const layer = doc.active;
+  const layer = settleGesture();
   if (!layer) return;
   const b = layerBounds(layer);
   if (!b) { toast('That layer is empty — nothing to copy', 'clipboard'); return; }
@@ -975,11 +1001,11 @@ const saveNow = guarded('Could not save the drawing', async (forceDialog) => {
   return true;
 });
 
-async function openDoc() {
+const openDoc = guarded('Could not open that file', async () => {
   const res = await window.scrawl.file.openDoc();
   if (!res.ok) { fileFailed('Could not open', res); return; }
   await loadDoc(res.json, res.path);
-}
+});
 
 async function loadDoc(json, path) {
   try {
@@ -1126,6 +1152,7 @@ function startPlacement(img, label, url, layer = null) {
     layer: layer ? { opacity: layer.opacity, blend: layer.blend } : null,
   };
   view.placement = placing;
+  syncUnsaved();
 
   ensurePlacementVisible();
   placeBar.show();
@@ -1267,12 +1294,7 @@ function resetPlacementScale() {
 function commitPlacement() {
   if (!placing) return false;
   const p = placing;
-  const rect = {
-    x: Math.round(p.x),
-    y: Math.round(p.y),
-    w: Math.max(1, Math.round(p.w)),
-    h: Math.max(1, Math.round(p.h)),
-  };
+  const rect = landingRect(p);
 
   /* Entera afuera del lienzo no queda nada que colocar, y una capa vacia con
    * nombre de captura confunde mas que no hacer nada. */
@@ -1284,7 +1306,35 @@ function commitPlacement() {
   }
 
   const before = docState(doc);
-  const layer = doc.addLayer(doc.layers.length, p.label);
+  const layer = doc.insertLayer(landedLayer(p, rect), doc.layers.length);
+  doc.setActive(doc.layers.length - 1);
+  history.push(layersEntry(doc, before, docState(doc), 'place image'));
+
+  /* Antes de soltarla: si no, por un instante no habria nada sin guardar y la
+   * copia de rescate se borraria. */
+  markDirty(true);
+  endPlacement();
+  layersPanel.markEntering(layer.id);
+  refreshAll();
+  toast(p.layer
+    ? `Placed “${p.label}” · ${rect.w}×${rect.h}`
+    : `Placed ${rect.w}×${rect.h}`, 'image');
+  return true;
+}
+
+// donde cae la imagen flotante, en pixeles enteros del documento
+function landingRect(p) {
+  return {
+    x: Math.round(p.x),
+    y: Math.round(p.y),
+    w: Math.max(1, Math.round(p.w)),
+    h: Math.max(1, Math.round(p.h)),
+  };
+}
+
+/* La imagen flotante hecha capa, todavia fuera del documento. */
+function landedLayer(p, rect) {
+  const layer = new Layer(doc.width, doc.height, p.label);
   // una capa copiada vuelve como era, no como una captura mas
   if (p.layer) {
     layer.opacity = p.layer.opacity;
@@ -1294,16 +1344,7 @@ function commitPlacement() {
   layer.ctx.imageSmoothingQuality = 'high';
   layer.ctx.drawImage(p.img, rect.x, rect.y, rect.w, rect.h);
   layer.rev++;
-  history.push(layersEntry(doc, before, docState(doc), 'place image'));
-
-  endPlacement();
-  layersPanel.markEntering(layer.id);
-  markDirty(true);
-  refreshAll();
-  toast(p.layer
-    ? `Placed “${p.label}” · ${rect.w}×${rect.h}`
-    : `Placed ${rect.w}×${rect.h}`, 'image');
-  return true;
+  return layer;
 }
 
 function cancelPlacement() {
@@ -1325,6 +1366,7 @@ function endPlacement() {
   updateCanvasCursor();
   updateBrushCursor();
   hint(hintFor(tool));
+  syncUnsaved();
   invalidate();
 }
 
@@ -1333,7 +1375,7 @@ function syncPlaceBar() {
   placeBar.place(view.placeRect, view.cssW, view.cssH);
 }
 
-async function pasteImage() {
+const pasteImage = guarded('Could not read the clipboard', async () => {
   const res = await window.scrawl.clip.readImage();
   if (!res) { toast('No image in the clipboard', 'clipboard'); return; }
   /* Blob sin type: el portapapeles puede traer los pixeles (PNG) o el archivo
@@ -1347,14 +1389,14 @@ async function pasteImage() {
     return;
   }
   await placeImage(URL.createObjectURL(blob), res.path ? baseName(res.path) : 'Pasted');
-}
+});
 
-async function importImage() {
+const importImage = guarded('Could not import that image', async () => {
   const res = await window.scrawl.file.openImage();
   if (!res.ok) { fileFailed('Could not import', res); return; }
   const blob = new Blob([new Uint8Array(res.data)]);
   await placeImage(URL.createObjectURL(blob), baseName(res.path));
-}
+});
 
 function baseName(p) {
   const f = String(p).split(/[\\/]/).pop();
@@ -1368,6 +1410,8 @@ function undo() {
    * ella. Deshacer ahi es descartarla. */
   if (placing) { cancelPlacement(); return; }
   settleStroke();
+  // la rueda de opacidad anota su paso al rato: tiene que estar antes de mirar
+  history.beforeStep?.();
   if (!history.canUndo) return;
   const size = { w: doc.width, h: doc.height, dpi: doc.dpi, paper: doc.paper };
   history.undo();
@@ -1376,6 +1420,7 @@ function undo() {
 
 function redo() {
   settleStroke();
+  history.beforeStep?.();
   if (!history.canRedo) return;
   const size = { w: doc.width, h: doc.height, dpi: doc.dpi, paper: doc.paper };
   history.redo();
@@ -1389,6 +1434,8 @@ function afterTimeTravel(size) {
    * cada Ctrl+Z moveria el zoom debajo de la mano en el 99% de los pasos, que no
    * tocan el tamano. */
   if (doc.width !== size.w || doc.height !== size.h) {
+    // la seleccion esta en coordenadas de la hoja que se fue
+    clearSelection({ silent: true });
     painter.syncSize();
     updateStatusSize();
     view.fit();
@@ -1692,13 +1739,13 @@ const layersPanel = initLayers({
 /* El aviso de actualizacion necesita dos cosas de aca: si hay trabajo sin
  * guardar — reiniciar para actualizar lo perderia — y como guardarlo. */
 const updater = initUpdate({
-  isDirty: () => dirtyDoc,
+  isDirty: unsaved,
   save: () => saveDoc(false),
 });
 
 // cerrar la ventana con cambios sin guardar pregunta primero; necesita lo mismo
 const closeGuard = initCloseGuard({
-  isDirty: () => dirtyDoc,
+  isDirty: unsaved,
   docName: () => (docPath ? baseName(docPath) : 'Untitled'),
   save: () => saveDoc(false),
 });
