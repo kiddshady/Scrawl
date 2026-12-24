@@ -6,3 +6,6 @@ dist/
 
 # capturas de verificacion: se regeneran con npm run shot
 .shots/
+
+# datos de plugins de Claude: nunca van al repo publico
+.claude/data/
